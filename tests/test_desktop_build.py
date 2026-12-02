@@ -191,5 +191,5 @@ class DesktopBuildTests(unittest.TestCase):
         for workflow_name in ('ci.yml', 'release.yml'):
             workflow = (repo / '.github' / 'workflows' / workflow_name).read_text(encoding='utf-8')
             self.assertIn('--require-gui --require-ffmpeg', workflow)
-            self.assertIn('brew install ffmpeg', workflow)
+            self.assertIn('brew install ffmpeg-full', workflow)
             self.assertIn('choco install ffmpeg', workflow)

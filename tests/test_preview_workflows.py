@@ -3,10 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from unittest.mock import patch, Mock
@@ -204,102 +207,192 @@ class SyntheticMediaWorkflows(unittest.TestCase):
             payload = target.path.read_bytes()
             self.assertLess(payload.index(b"moov"), payload.index(b"mdat"))
 
+    def _run_isolated_gui_script(
+        self, name: str, body: str, *args: str, timeout: int = 120
+    ):
+        result_file = self.root / f"{name}.json"
+        wrapper = (
+            "import faulthandler, json, pathlib, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "faulthandler.dump_traceback_later(max(5, int(sys.argv[3]) - 5), exit=False)\n"
+            "def write_result(payload):\n"
+            "    pathlib.Path(sys.argv[2]).write_text(json.dumps(payload), encoding='utf-8')\n"
+            + textwrap.dedent(body)
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                wrapper,
+                str(ROOT),
+                str(result_file),
+                str(timeout),
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env={**os.environ, "PYTHONUTF8": "1"},
+        )
+        payload = (
+            json.loads(result_file.read_text(encoding="utf-8"))
+            if result_file.is_file()
+            else None
+        )
+        if payload and payload.get("status") == "skipped":
+            self.skipTest(payload["reason"])
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"{name} failed (code={proc.returncode})\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIsNotNone(
+            payload,
+            f"{name} produced no result\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertEqual(payload.get("status"), "ok")
+        return payload.get("data")
+
     def test_drag_drop_failure_keeps_one_usable_gui_interpreter(self):
-        import tkinter
+        self._run_isolated_gui_script(
+            "drag_drop_failure",
+            """
+            from pathlib import Path
+            from unittest.mock import patch
 
-        try:
-            import tkinterdnd2
+            try:
+                import tkinter
+                import tkinterdnd2
+            except ImportError:
+                write_result({"status": "skipped", "reason": "Tk display is required"})
+                raise SystemExit(0)
+            from auto_reframe_core.gui_style import create_gui_root
+            from auto_reframe_core.gui import AutoReframeGUI
 
-            check = tkinter.Tk()
-            check.destroy()
-        except (ImportError, tkinter.TclError):
-            self.skipTest("Tk display is required")
-        from auto_reframe_core.gui_style import create_gui_root
-        from auto_reframe_core.gui import AutoReframeGUI
+            try:
+                with patch(
+                    "tkinterdnd2.TkinterDnD._require",
+                    side_effect=RuntimeError("test load failure"),
+                ):
+                    root = create_gui_root()
+            except tkinter.TclError:
+                write_result({"status": "skipped", "reason": "Tk display is required"})
+                raise SystemExit(0)
+            try:
+                root.withdraw()
+                app = AutoReframeGUI(root, data_root=Path(sys.argv[4]))
+                app.output_subfolder_var.set("manual input works")
+                assert app.output_subfolder_var.get() == "manual input works"
+                assert str(app.output_subfolder_var._tk) == str(root.tk)
+                labels = []
 
-        with patch(
-            "tkinterdnd2.TkinterDnD._require",
-            side_effect=RuntimeError("test load failure"),
-        ):
-            root = create_gui_root()
-        try:
-            root.withdraw()
-            app = AutoReframeGUI(root, data_root=self.root / "fallback-data")
-            app.output_subfolder_var.set("manual input works")
-            self.assertEqual(app.output_subfolder_var.get(), "manual input works")
-            self.assertEqual(str(app.output_subfolder_var._tk), str(root.tk))
-            labels = []
+                def collect(widget):
+                    try:
+                        labels.append(str(widget.cget("text")))
+                    except tkinter.TclError:
+                        pass
+                    for child in widget.winfo_children():
+                        collect(child)
 
-            def collect(widget):
-                try:
-                    labels.append(str(widget.cget("text")))
-                except tkinter.TclError:
-                    pass
-                for child in widget.winfo_children():
-                    collect(child)
-
-            collect(app.files_tab)
-            self.assertTrue(any("拖曳無法使用" in text for text in labels))
-        finally:
-            root.destroy()
+                collect(app.files_tab)
+                assert any("拖曳無法使用" in text for text in labels)
+                write_result({"status": "ok"})
+            finally:
+                root.destroy()
+            """,
+            str(self.root / "fallback-data"),
+            timeout=60,
+        )
 
     def test_real_gui_stop_button_keeps_ui_responsive_during_preflight(self):
-        import tkinter
-        from threading import Event
+        self._run_isolated_gui_script(
+            "real_gui_stop_button",
+            """
+            from pathlib import Path
+            from threading import Event
+            import time
+            from unittest.mock import patch
 
-        try:
-            from tkinterdnd2 import TkinterDnD
+            try:
+                import tkinter
+            except ImportError:
+                write_result({"status": "skipped", "reason": "Qualified GUI runtime is required by the CI gate"})
+                raise SystemExit(0)
+            try:
+                from tkinterdnd2 import TkinterDnD
 
-            root = TkinterDnD.Tk()
-        except (ImportError, RuntimeError, tkinter.TclError):
-            self.skipTest("Qualified GUI runtime is required by the CI gate")
-        from auto_reframe_core.gui import AutoReframeGUI
+                root = TkinterDnD.Tk()
+            except (ImportError, RuntimeError, tkinter.TclError):
+                write_result({"status": "skipped", "reason": "Qualified GUI runtime is required by the CI gate"})
+                raise SystemExit(0)
+            from auto_reframe_core.gui import AutoReframeGUI
 
-        entered = Event()
-        try:
-            root.withdraw()
-            app = AutoReframeGUI(root, data_root=self.root / "gui-stop-data")
-            app.video_files = (self.source,)
+            entered = Event()
+            try:
+                root.withdraw()
+                app = AutoReframeGUI(root, data_root=Path(sys.argv[5]))
+                app.video_files = (Path(sys.argv[4]),)
 
-            def slow_probe(request, context):
-                entered.set()
-                context.cancellation.wait(5)
-                context.check()
+                def slow_probe(request, context):
+                    entered.set()
+                    context.cancellation.wait(5)
+                    context.check()
 
-            with patch.object(app.batch_service, "prepare", side_effect=slow_probe):
-                app.start_button.invoke()
-                self.assertTrue(entered.wait(2))
-                started = time.monotonic()
-                app.stop_button.invoke()
-                root.update()
-                self.assertLess(time.monotonic() - started, 0.2)
-                deadline = time.monotonic() + 3
-                while app.running and time.monotonic() < deadline:
+                with patch.object(app.batch_service, "prepare", side_effect=slow_probe):
+                    app.start_button.invoke()
+                    assert entered.wait(2)
+                    started = time.monotonic()
+                    app.stop_button.invoke()
                     root.update()
-                    time.sleep(0.01)
-                self.assertFalse(app.running)
-                self.assertIn("已取消", app.status_var.get())
-                self.assertEqual(
-                    app.job_controller.context.cancellation.active_process_count, 0
-                )
-        finally:
-            root.destroy()
+                    assert time.monotonic() - started < 0.2
+                    deadline = time.monotonic() + 3
+                    while app.running and time.monotonic() < deadline:
+                        root.update()
+                        time.sleep(0.01)
+                    assert not app.running
+                    assert "已取消" in app.status_var.get()
+                    assert app.job_controller.context.cancellation.active_process_count == 0
+                write_result({"status": "ok"})
+            finally:
+                root.destroy()
+            """,
+            str(self.source),
+            str(self.root / "gui-stop-data"),
+            timeout=60,
+        )
 
     def test_actual_complete_gui_under_tk_and_drag_drop(self):
-        import tkinter
+        report = self._run_isolated_gui_script(
+            "complete_gui",
+            """
+            from pathlib import Path
 
-        try:
-            from tkinterdnd2 import TkinterDnD
+            try:
+                import tkinter
+            except ImportError:
+                write_result({"status": "skipped", "reason": "Interactive GUI runtime qualification is a separate mandatory CI gate"})
+                raise SystemExit(0)
+            try:
+                from tkinterdnd2 import TkinterDnD
 
-            root = TkinterDnD.Tk()
-            root.destroy()
-        except (ImportError, RuntimeError, tkinter.TclError):
-            self.skipTest(
-                "Interactive GUI runtime qualification is a separate mandatory CI gate"
-            )
-        from auto_reframe_core.gui_smoke import exercise_gui
+                root = TkinterDnD.Tk()
+            except (ImportError, RuntimeError, tkinter.TclError):
+                write_result({"status": "skipped", "reason": "Interactive GUI runtime qualification is a separate mandatory CI gate"})
+                raise SystemExit(0)
+            from auto_reframe_core.gui_smoke import exercise_gui
 
-        report = exercise_gui(self.source, self.root)
+            try:
+                report = exercise_gui(Path(sys.argv[4]), Path(sys.argv[5]), root=root)
+                write_result({"status": "ok", "data": report})
+            finally:
+                root.destroy()
+            """,
+            str(self.source),
+            str(self.root),
+            timeout=120,
+        )
         self.assertIn("reframe", report["gui_operations"])
         self.assertIn("compress", report["gui_operations"])
         self.assertTrue(report["tk"].startswith("8."))

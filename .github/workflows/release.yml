@@ -71,6 +71,7 @@ jobs:
     name: Verify ${{ matrix.os }}
     needs: validate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -96,8 +97,16 @@ jobs:
       - name: Ensure FFmpeg is available on macOS
         if: runner.os == 'macOS'
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
-            brew install ffmpeg
+          has_full_ffmpeg() {
+            command -v ffmpeg >/dev/null 2>&1 \
+              && command -v ffprobe >/dev/null 2>&1 \
+              && ffmpeg -hide_banner -filters 2>/dev/null | grep -Eq '(^|[[:space:]])drawtext([[:space:]]|$)'
+          }
+          if ! has_full_ffmpeg; then
+            brew install ffmpeg-full
+            ffmpeg_bin="$(brew --prefix ffmpeg-full)/bin"
+            echo "$ffmpeg_bin" >> "$GITHUB_PATH"
+            "$ffmpeg_bin/ffmpeg" -hide_banner -filters 2>/dev/null | grep -Eq '(^|[[:space:]])drawtext([[:space:]]|$)'
           fi
 
       - name: Ensure FFmpeg is available on Windows

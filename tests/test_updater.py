@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -696,8 +697,19 @@ class InstallerTests(unittest.TestCase):
                 root, "2.3.0", [("auto_reframe_core/__main__.py", b"old", 0o644)]
             )
             error_log = Path(directory).resolve() / "user-logs" / "nested" / "update-error.log"
+            run_index = [0]
+            restart_script = (
+                "import os, pathlib, sys, tempfile; "
+                "os.chdir(tempfile.gettempdir()); "
+                "p = pathlib.Path(sys.argv[1]); "
+                "tmp = p.with_suffix('.tmp'); "
+                "tmp.write_text(str(os.getpid()), encoding='utf-8'); "
+                "os.replace(tmp, p)"
+            )
 
             def run_e2e(staged_files, modify_installed=False):
+                run_index[0] += 1
+                marker = Path(directory).resolve() / f"restarted-{run_index[0]}.pid"
                 work_dir = Path(tempfile.mkdtemp(prefix="auto-reframe-update-")).resolve()
                 staged_root = work_dir / "staged"
                 staged_root.mkdir()
@@ -714,12 +726,26 @@ class InstallerTests(unittest.TestCase):
                     launch_installer(
                         staged,
                         root,
-                        [sys.executable, "-c", "pass"],
+                        [sys.executable, "-c", restart_script, str(marker)],
                         parent_pid=99999999,
                         error_log_path=error_log,
                     )
                     cmd = popen.call_args.args[0]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                deadline = time.monotonic() + 10.0
+                while not marker.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(
+                    marker.is_file(),
+                    f"Restarted child did not create marker {marker}: stdout={result.stdout!r} stderr={result.stderr!r}",
+                )
+                restarted_pid = int(marker.read_text(encoding="utf-8").strip())
+                while update_installer._process_running(restarted_pid) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertFalse(
+                    update_installer._process_running(restarted_pid),
+                    f"Restarted child pid {restarted_pid} did not exit within timeout",
+                )
                 return result.returncode, work_dir
 
             code, fail_work = run_e2e(
