@@ -371,6 +371,96 @@ class LatestPreviewTests(unittest.TestCase):
         self.assertIsNone(config.prepared_batch)
         self.assertEqual(view.last_request.config.video_files, sources)
 
+    def test_render_preview_never_creates_missing_text_files_and_uses_v_error(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            in_dir = root / "media" / "sub"
+            in_dir.mkdir(parents=True)
+            source = in_dir / "clip.mp4"
+            source.write_bytes(b"video")
+            config = ReframeConfig(
+                input_dir=str(in_dir),
+                font_path=str(ROOT / "fonts" / "NotoSerifTC.ttf"),
+            )
+            captured = {}
+
+            def fake_capture(self_runner, command, **_kwargs):
+                captured["cmd"] = command
+                out_file = Path(command[-1])
+                out_file.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with (
+                patch("auto_reframe_core.video_utils.get_video_info", return_value={"width": 320, "height": 180, "fps": 30, "duration": 2.0, "has_audio": False}),
+                patch("auto_reframe_core.process_runner.ProcessRunner.capture", fake_capture),
+            ):
+                data, _size = render_preview("reframe", config, source, 0.5)
+            self.assertTrue(data.startswith(b"\x89PNG"))
+            self.assertFalse((in_dir.parent / "top_text.txt").exists())
+            self.assertFalse((in_dir.parent / "bottom_text.txt").exists())
+            self.assertEqual(captured["cmd"][1:3], ["-v", "error"])
+
+    def test_scrollable_tab_wheel_handles_string_paths_short_canvas_and_destroy(self):
+        from auto_reframe_core.gui_style import ScrollableTab
+        from types import SimpleNamespace
+
+        tab1 = ScrollableTab.__new__(ScrollableTab)
+        tab2 = ScrollableTab.__new__(ScrollableTab)
+        top = SimpleNamespace(_scrollable_tabs=[tab1, tab2], unbind=Mock())
+        tab1._wheel_host = tab2._wheel_host = top
+        tab1.canvas = Mock()
+        tab1.canvas.yview.return_value = (0.0, 1.0)
+        child = SimpleNamespace(master=tab1, winfo_class=lambda: "TLabel")
+        tab1.nametowidget = Mock(return_value=child)
+
+        # String path inside short canvas does not raise and does not scroll.
+        result = tab1._wheel(SimpleNamespace(widget=".!tab1.!label", delta=-120, num=None))
+        self.assertIsNone(result)
+        tab1.canvas.yview_scroll.assert_not_called()
+
+        # Scrollable content scrolls cleanly on string path.
+        tab1.canvas.yview.return_value = (0.0, 0.5)
+        result = tab1._wheel(SimpleNamespace(widget=".!tab1.!label", delta=-120, num=None))
+        self.assertEqual(result, "break")
+        tab1.canvas.yview_scroll.assert_called_once()
+
+        # Destroying tab1 leaves tab2 registered and never calls top.unbind.
+        tab1._remove_wheel_bindings(SimpleNamespace(widget=tab1))
+        self.assertEqual(top._scrollable_tabs, [tab2])
+        top.unbind.assert_not_called()
+
+    def test_export_result_diagnostics_reports_os_error_and_open_directory_reaps(self):
+        from auto_reframe_core.platform_profile import PlatformProfile, open_directory
+
+        view = ResultsView()
+        view.root = object()
+        view.last_result = None
+        view.status_var = Mock()
+        fake_fd = Mock()
+        fake_fd.asksaveasfilename.return_value = "/readonly/diag.json"
+        fake_mb = Mock()
+        with (
+            patch("auto_reframe_core.gui_results_view.filedialog", fake_fd),
+            patch("auto_reframe_core.gui_results_view.export_diagnostics", side_effect=PermissionError("denied")),
+            patch("auto_reframe_core.gui_results_view.messagebox", fake_mb),
+        ):
+            view.export_result_diagnostics()
+        fake_mb.showerror.assert_called_once()
+
+        called = []
+
+        def fake_wait():
+            called.append(True)
+
+        fake_proc = Mock()
+        fake_proc.wait.side_effect = fake_wait
+        with patch("auto_reframe_core.platform_profile.subprocess.Popen", return_value=fake_proc):
+            open_directory(Path("output"), PlatformProfile("linux", "posix", 4))
+            deadline = time.monotonic() + 2
+            while not called and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertTrue(called)
+
 
 if __name__ == "__main__":
     unittest.main()

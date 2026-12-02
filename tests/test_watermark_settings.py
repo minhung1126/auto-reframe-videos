@@ -163,6 +163,17 @@ class WatermarkGUISavingBehaviorTests(unittest.TestCase):
         config_patcher = patch("auto_reframe_core.gui.CONFIG_PATH", self.root_path / "config.json")
         config_patcher.start()
         self.addCleanup(config_patcher.stop)
+        legacy_patcher = patch("auto_reframe_core.gui.legacy_config_paths", return_value=())
+        legacy_patcher.start()
+        self.addCleanup(legacy_patcher.stop)
+        update_error_path = self.root_path / "logs" / "update-error.log"
+        for target in (
+            "auto_reframe_core.gui.UPDATE_ERROR_PATH",
+            "auto_reframe_core.gui_update_view.UPDATE_ERROR_PATH",
+        ):
+            err_patcher = patch(target, update_error_path)
+            err_patcher.start()
+            self.addCleanup(err_patcher.stop)
 
     def tearDown(self):
         self.patcher.stop()

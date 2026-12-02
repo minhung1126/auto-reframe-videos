@@ -72,10 +72,19 @@ class FileLock:
                 self.stream = None
 
 
+def output_locks_root(*, lock_dir=None) -> Path:
+    if lock_dir is not None:
+        return Path(lock_dir)
+    from auto_reframe_core.runtime_paths import user_data_root
+
+    return user_data_root() / "locks"
+
+
 class OutputLocks:
-    def __init__(self, finals):
+    def __init__(self, finals, *, lock_dir=None):
         paths = {path_identity(path): Path(path) for path in finals}
         self.paths = tuple(paths[key] for key in sorted(paths))
+        self.lock_dir = output_locks_root(lock_dir=lock_dir)
         self.stack = ExitStack()
 
     def acquire(self):
@@ -83,7 +92,7 @@ class OutputLocks:
             for path in self.paths:
                 digest = sha256(path_identity(path).encode("utf-8")).hexdigest()
                 self.stack.enter_context(
-                    FileLock(path.parent / f".arv-output-{digest}.lock", label=path)
+                    FileLock(self.lock_dir / f".arv-output-{digest}.lock", label=path)
                 )
         except BaseException:
             self.release()

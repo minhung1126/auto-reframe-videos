@@ -18,6 +18,7 @@ from typing import List, Mapping
 from auto_reframe_core.job_models import OutputTarget
 from auto_reframe_core.job_errors import replace_with_retry
 from auto_reframe_core.output_locks import path_identity
+from auto_reframe_core.runtime_paths import resource_root, tool_path
 
 from auto_reframe_core.video_utils import (
     RESOLUTION_MAP,
@@ -51,10 +52,13 @@ def _source_stamp(path: Path) -> tuple:
 def _planning_signature(config, mode: str) -> tuple:
     targets = tuple((tuple(t.get("ratio", ())), t["resolution"].lower(), t["vcodec"])
                     for t in config.targets)
-    resource_settings = tuple(getattr(config, name, None) for name in (
-        "ffprobe_path", "font_path", "watermark_file", "watermark_position",
-        "watermark_width_ratio", "watermark_opacity", "watermark_margin",
-    ))
+    resource_settings = (
+        tool_path("ffprobe", getattr(config, "ffprobe_path", None)),
+        *(getattr(config, name, None) for name in (
+            "font_path", "watermark_file", "watermark_position",
+            "watermark_width_ratio", "watermark_opacity", "watermark_margin",
+        )),
+    )
     return (mode, targets, tuple(getattr(config, "final_ratio", ())),
             getattr(config, "output_mode", "specified"),
             str(Path(config.output_dir).expanduser().resolve()),
@@ -273,7 +277,17 @@ def promote_temp_outputs(tmps: List[Path], finals: List[Path], *, cancellation=N
     backups = {}
     replaced = []
     keep_backups = set()
-    journal = finals[0].parent / f".arv-transaction-{uuid4().hex}.json" if finals else None
+    journal = None
+    if finals:
+        parents = {p.parent for p in finals}
+        if len(parents) == 1:
+            journal_dir = finals[0].parent
+        else:
+            try:
+                journal_dir = Path(os.path.commonpath([str(p) for p in parents]))
+            except ValueError:
+                journal_dir = finals[0].parent
+        journal = journal_dir / f".arv-transaction-{uuid4().hex}.json"
 
     def record_transaction():
         if journal is not None:
@@ -517,9 +531,27 @@ def _validate_output_paths(videos, finals, expected_keys=None, *, source_keys=No
         seen.update((key, tmp_key))
 
 
+def _nearest_existing_dir(path: Path) -> Path:
+    current = Path(path).expanduser().resolve()
+    while not current.exists():
+        parent = current.parent
+        if parent == current:
+            raise OSError(f"找不到可用的上層目錄：{path}")
+        current = parent
+    if not current.is_dir():
+        raise ValueError(f"輸出路徑的上層不是資料夾：{current}")
+    return current
+
+
 def _check_output_writes(destinations, finals):
     expected = {_output_path_key(path) for path in finals}
-    for directory in {p.parent for p in finals}:
+    journal_dirs = set(destinations) | {p.parent for p in finals} | {p.parent.parent for p in finals}
+    if finals:
+        try:
+            journal_dirs.add(Path(os.path.commonpath([str(p.parent) for p in finals])))
+        except ValueError:
+            pass
+    for directory in sorted(journal_dirs, key=str):
         if directory.is_dir():
             for journal in directory.glob(".arv-transaction-*.json"):
                 try:
@@ -529,8 +561,11 @@ def _check_output_writes(destinations, finals):
                     affected = expected
                 if affected & expected:
                     raise ValueError(f"發現上次未完成的輸出交易；請先查看紀錄及備份，程式不會自動刪除：{journal}")
-    for directory in set(destinations) | {p.parent for p in finals}:
-        directory.mkdir(parents=True, exist_ok=True)
+    probe_dirs = {
+        _nearest_existing_dir(directory)
+        for directory in (set(destinations) | {p.parent for p in finals})
+    }
+    for directory in sorted(probe_dirs, key=str):
         with tempfile.NamedTemporaryFile(prefix=".arv-write-", dir=directory):
             pass
 
@@ -544,13 +579,13 @@ def check_batch_space(prepared, *, skip_existing=True):
             for output, final in zip(plan.active_maps, plan.finals):
                 if skip_existing and final.exists():
                     continue
-                directory = final.parent
+                directory = _nearest_existing_dir(final.parent)
                 volume = directory.stat().st_dev
                 estimate, _ = volumes.get(volume, (0, directory))
                 bitrate = output.bitrate.upper()
                 scale = 1_000_000 if bitrate.endswith("M") else 1000 if bitrate.endswith("K") else 1
                 value = float(bitrate[:-1] if scale != 1 else bitrate)
-                estimate += int((value + 192_000) * duration / 8 * 1.15)
+                estimate += int((value * scale + 192_000) * duration / 8 * 1.15)
                 # A hard-link backup may have to fall back to a full copy.
                 estimate += final.stat().st_size if final.exists() else 0
                 volumes[volume] = estimate, directory
@@ -561,7 +596,6 @@ def check_batch_space(prepared, *, skip_existing=True):
 
 
 def _validate_batch_resources(config, mode):
-    from auto_reframe_core.runtime_paths import resource_root
     from auto_reframe_core.target_specs import normalize_compress_target, normalize_reframe_target
     from auto_reframe_core.watermark import build_watermark_config
     if not config.targets:
@@ -579,7 +613,8 @@ def _validate_batch_resources(config, mode):
             normalize_compress_target(target, index)
     root = resource_root()
     if mode == "reframe":
-        font_path = root / config.font_path
+        font_candidate = Path(config.font_path).expanduser()
+        font_path = font_candidate if font_candidate.is_absolute() else (root / font_candidate)
         if not font_path.is_file():
             raise ValueError(f"找不到字型檔：{font_path}")
     watermark = build_watermark_config(
@@ -598,6 +633,7 @@ def prepare_video_batch(config, mode, *, task_context=None) -> PreparedVideoBatc
     if mode not in {"reframe", "compress"}:
         raise ValueError(f"不支援的輸出模式: {mode}")
     _validate_batch_resources(config, mode)
+    ffprobe_path = tool_path("ffprobe", config.ffprobe_path)
     videos = tuple(Path(p).resolve() for p in config.video_files)
     probe_config = replace(config, skip_existing=False)
     source_paths = {_output_path_key(p) for p in videos}
@@ -612,7 +648,7 @@ def prepare_video_batch(config, mode, *, task_context=None) -> PreparedVideoBatc
         if task_context is not None:
             task_context.check()
         stamp = _source_stamp(video)
-        info = get_video_info(config.ffprobe_path, video,
+        info = get_video_info(ffprobe_path, video,
                               **({"task_context": task_context} if task_context is not None else {}))
         if not info:
             reason = task_context.errors.get(video, ("", ""))[1] if task_context is not None else ""

@@ -35,12 +35,24 @@ def render_preview(mode, config, source, seconds, target_index=0, *, task_contex
         or (info["duration"] and seconds >= info["duration"])
     ):
         raise ValueError("預覽時間必須位於影片範圍內。")
-    config = replace(
-        config,
-        targets=[dict(config.targets[target_index])],
-        skip_existing=False,
-        prepared_batch=None,
-    )
+    overrides = {
+        "targets": [dict(config.targets[target_index])],
+        "skip_existing": False,
+        "prepared_batch": None,
+    }
+    if mode == "reframe":
+        input_parent = Path(config.input_dir).resolve().parent
+        if (
+            config.top_text_override is None
+            and not (input_parent / config.top_text_file).exists()
+        ):
+            overrides["top_text_override"] = ""
+        if (
+            config.bottom_text_override is None
+            and not (input_parent / config.bottom_text_file).exists()
+        ):
+            overrides["bottom_text_override"] = ""
+    config = replace(config, **overrides)
     processor_type = VideoReframer if mode == "reframe" else VideoCompressor
     processor = object.__new__(processor_type)
     processor.config, processor.task_context = config, context
@@ -73,6 +85,7 @@ def render_preview(mode, config, source, seconds, target_index=0, *, task_contex
             if "-filter_complex" in command
             else command[: command.index("-map")]
         )
+        prefix[1:1] = ["-v", "error"]
         input_index = prefix.index("-i")
         prefix[input_index:input_index] = ["-ss", str(seconds)]
         video_map = command[command.index("-map") + 1]
@@ -94,8 +107,13 @@ def render_preview(mode, config, source, seconds, target_index=0, *, task_contex
             prefix, timeout=45, **hidden_subprocess_kwargs()
         )
         context.check()
-        if result.returncode or not image.is_file():
-            raise RuntimeError(result.stderr[-3000:] or "無法產生預覽畫面。")
+        stderr_tail = result.stderr.strip()[-3000:]
+        if result.returncode:
+            raise RuntimeError(stderr_tail or "無法產生預覽畫面。")
+        if not image.is_file() or image.stat().st_size == 0:
+            raise RuntimeError(
+                stderr_tail or "該時間點沒有可擷取的畫面，請嘗試較早的預覽時間。"
+            )
         return image.read_bytes(), (
             plan.active_maps[0].width,
             plan.active_maps[0].height,

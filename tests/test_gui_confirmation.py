@@ -135,6 +135,8 @@ class JobConfirmationMessageTests(unittest.TestCase):
 class ConfirmationDialogLayoutTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if tk is None:
+            raise unittest.SkipTest("Tk display is required")
         try:
             cls.root = tk.Tk()
         except tk.TclError as error:

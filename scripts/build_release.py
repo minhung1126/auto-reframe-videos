@@ -13,6 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INCLUDED_ROOT_FILES = (
+    "LICENSE",
     "README.md",
     "requirements.txt",
     "SECURITY.md",
@@ -20,10 +21,11 @@ INCLUDED_ROOT_FILES = (
     "config.json.example",
     "run.bat",
     "run.command",
+    "fonts/NotoSerifTC.ttf",
+    "fonts/LICENSE",
 )
 INCLUDED_GLOBS = (
     "auto_reframe_core/*.py",
-    "fonts/*",
 )
 VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 MANIFEST_NAME = ".release-manifest.json"
@@ -56,9 +58,6 @@ def project_version(root: Path = ROOT) -> str:
 
 def application_files(root: Path = ROOT) -> list:
     paths = [root / name for name in INCLUDED_ROOT_FILES]
-    license_path = root / "LICENSE"
-    if license_path.is_file():
-        paths.append(license_path)
     for pattern in INCLUDED_GLOBS:
         paths.extend(root.glob(pattern))
     unique = sorted(set(path.resolve() for path in paths))

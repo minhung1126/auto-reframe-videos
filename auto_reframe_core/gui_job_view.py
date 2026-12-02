@@ -10,7 +10,10 @@ from auto_reframe_core.job_models import JobEvent, JobRequest, BatchResult, Resu
 from auto_reframe_core.job_controller import JobController, JobState
 from auto_reframe_core.batch_runner import BatchService
 from auto_reframe_core.process_runner import TaskCancelled
-from tkinter import messagebox
+try:
+    from tkinter import messagebox
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    messagebox = None
 from auto_reframe_core.gui_constants import (
     MODE_LABELS,
     OUTPUT_CONFLICT_CANCEL,
@@ -95,6 +98,9 @@ class JobView:
         self.status_var.set("影片掃描失敗")
         messagebox.showerror("無法掃描影片", error, parent=self.root)
 
+    def _active_request(self):
+        return getattr(self, "pending_request", None) or self.last_request
+
     def start_job(self, *, request_override=None):
         if (
             self.running
@@ -116,11 +122,10 @@ class JobView:
 
         self._cancel_preview()
         context = self._ensure_controller().begin(JobState.PREPARING)
-        self.last_request = JobRequest(mode, config, context.job_id)
-        self.last_result = None
-        if hasattr(self, "result_actions"):
-            self.result_actions.grid_remove()
-        if hasattr(self, "field_error_var"):
+        self.pending_request = JobRequest(mode, config, context.job_id)
+        if hasattr(self, "_clear_field_errors"):
+            self._clear_field_errors()
+        elif hasattr(self, "field_error_var"):
             self.field_error_var.set("")
         self.running = True
         self.preflight_busy = True
@@ -137,7 +142,7 @@ class JobView:
     def _prepare_job(self, mode, config):
         try:
             prepared = self._service().prepare(
-                self.last_request, self.job_controller.context
+                self._active_request(), self.job_controller.context
             )
             conflicts = tuple(path for path in prepared.finals if path.exists())
         except Exception as exc:
@@ -153,6 +158,7 @@ class JobView:
 
     def _cancel_preflight(self, status="已取消開始處理"):
         self._complete_controller()
+        self.pending_request = None
         self.preflight_busy = False
         self.running = False
         self._set_footer_buttons("normal")
@@ -184,6 +190,9 @@ class JobView:
                 conflicts,
                 prefer_skip=config.skip_existing,
             )
+            if controller.state == JobState.CANCELLING:
+                self._finish_cancelled()
+                return
             if conflict_action == OUTPUT_CONFLICT_CANCEL:
                 self._cancel_preflight()
                 return
@@ -193,9 +202,15 @@ class JobView:
             self.root,
             build_job_confirmation_message(mode, config, conflict_action),
         ):
+            if controller.state == JobState.CANCELLING:
+                self._finish_cancelled()
+                return
             self._cancel_preflight()
             return
 
+        if controller.state == JobState.CANCELLING:
+            self._finish_cancelled()
+            return
         if controller.state == JobState.CONFIRMING:
             controller.transition(JobState.VALIDATING)
         self.status_var.set("正在確認來源與輸出狀態…")
@@ -210,7 +225,7 @@ class JobView:
     def _validate_job(self, mode, config, conflict_action, conflicts):
         try:
             self._service().reserve(
-                self.last_request,
+                self._active_request(),
                 self.job_controller.context,
                 delete_conflicts=conflicts
                 if conflict_action == OUTPUT_CONFLICT_DELETE
@@ -236,8 +251,12 @@ class JobView:
             return
         if controller.state == JobState.VALIDATING:
             controller.transition(JobState.RUNNING)
+        self.last_request = self._active_request()
+        self.pending_request = None
+        self.last_result = None
+        if hasattr(self, "result_actions"):
+            self.result_actions.grid_remove()
         self.preflight_busy = False
-        self.skip_existing_var.set(config.skip_existing)
         self.status_var.set("正在偵測硬體並處理影片…")
         self._reset_video_progress()
         self.notebook.select(self.activity_tab)
@@ -254,7 +273,7 @@ class JobView:
     def _run_worker(self, mode, config):
         context = self.job_controller.context
         try:
-            result = self._service().execute(self.last_request, context)
+            result = self._service().execute(self._active_request(), context)
         except TaskCancelled:
             context.release_outputs()
             self._emit_job("cancelled")
@@ -297,6 +316,7 @@ class JobView:
 
     def _finish_cancelled(self, _payload=None):
         self.scan_busy = self.preflight_busy = self.running = False
+        self.pending_request = None
         self._complete_controller()
         self._set_footer_buttons("normal")
         self.status_var.set("已取消；已完成的輸出會保留")
@@ -361,7 +381,36 @@ class JobView:
                     self._finish_update_install_error(payload)
         except queue.Empty:
             pass
-        self._drain_after = self.root.after(20, self._drain_events)
+        finally:
+            root = getattr(self, "root", None)
+            if root is not None:
+                exists = getattr(root, "winfo_exists", None)
+                try:
+                    if exists is None or exists():
+                        self._drain_after = root.after(20, self._drain_events)
+                except Exception:
+                    pass
+
+    def _sync_update_buttons(self):
+        busy = bool(
+            getattr(self, "running", False)
+            or getattr(self, "scan_busy", False)
+            or getattr(self, "preflight_busy", False)
+            or getattr(self, "update_busy", False)
+        )
+        if hasattr(self, "check_update_button"):
+            self.check_update_button.configure(
+                state="disabled" if busy else "normal"
+            )
+        if hasattr(self, "install_update_button"):
+            can_install = False
+            info = getattr(self, "update_info", None)
+            if not busy and info is not None and info.available:
+                allowed, _reason = can_self_update(SCRIPT_DIR)
+                can_install = bool(allowed or is_frozen())
+            self.install_update_button.configure(
+                state="normal" if can_install else "disabled"
+            )
 
     def _set_footer_buttons(self, state):
         if state == "normal" and (self.running or self.scan_busy or self.update_busy):
@@ -379,6 +428,7 @@ class JobView:
         self.start_button.configure(state=state)
         self.save_button.configure(state=state)
         self.restore_button.configure(state=state)
+        self._sync_update_buttons()
 
     def _finish_success(self, result):
         self._complete_controller()
@@ -386,13 +436,11 @@ class JobView:
             self.last_result = result
             self.running = self.preflight_busy = False
             self._set_footer_buttons("normal")
-            status = (
-                "已取消"
-                if result.status == ResultStatus.CANCELLED
-                else "部分失敗"
-                if result.failed_sources
-                else "完成"
-            )
+            status = {
+                ResultStatus.CANCELLED: "已取消",
+                ResultStatus.FAILED: "失敗",
+                ResultStatus.PARTIAL: "部分失敗",
+            }.get(result.status, "完成")
             summary = (
                 f"{status}：完成 {result.count(ResultStatus.SUCCESS)}；略過 {result.count(ResultStatus.SKIPPED)}；"
                 f"失敗 {len(result.failed_sources)}；取消 {result.count(ResultStatus.CANCELLED)}；"

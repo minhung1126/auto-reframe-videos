@@ -271,6 +271,7 @@ class PreparedBatchTests(unittest.TestCase):
     def test_skip_existing_can_change_without_invalidating_metadata(self):
         prepared = self.config.prepared_batch
         final = prepared.finals[0]
+        final.parent.mkdir(parents=True, exist_ok=True)
         final.write_bytes(b"existing")
         validate_prepared_batch(self.config, "compress")
         self.assertFalse(prepared.output_plan(self.source).has_work)
@@ -282,6 +283,7 @@ class PreparedBatchTests(unittest.TestCase):
     def test_later_directory_or_symlink_and_write_failures_are_revalidated(self):
         prepared = self.config.prepared_batch
         tmp = prepared.finals[0].with_name(prepared.finals[0].name + ".tmp")
+        tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.mkdir()
         with self.assertRaisesRegex(ValueError, "資料夾占用"):
             validate_prepared_batch(self.config, "compress")

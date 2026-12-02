@@ -5,8 +5,11 @@ from auto_reframe_core.reframe import VideoReframer
 from auto_reframe_core.gui_options import CODEC_LABELS, RESOLUTION_LABELS
 from auto_reframe_core.output_plans import output_root_for
 from auto_reframe_core.video_utils import VideoProgressEvent
-import tkinter as tk
-from tkinter import ttk
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = ttk = None
 from auto_reframe_core.gui_constants import (
     MODE_LABELS,
     OUTPUT_CONFLICT_CANCEL,
@@ -21,6 +24,8 @@ class _ScrollableDialog:
     """Keep long messages scrollable and actions outside the scrolling area."""
 
     def __init__(self, parent, title: str, message: str):
+        if tk is None or ttk is None:
+            raise RuntimeError("此 Python 未包含 Tkinter。")
         self.window = tk.Toplevel(parent)
         self.window.withdraw()
         self.window.title(title)
@@ -289,6 +294,6 @@ def format_video_event_log(event: VideoProgressEvent) -> str:
         return f"{prefix}：既有輸出已略過"
     if event.kind == "cancelled":
         return f"{prefix}：已取消，已完成輸出保留"
-    if event.kind == "stalled":
+    if event.kind in {"stalled", "resumed"}:
         return f"{prefix}：{event.message}"
     return ""

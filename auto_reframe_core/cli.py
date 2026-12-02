@@ -44,16 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     from auto_reframe_core.runtime_paths import is_frozen, logs_root
-    if is_frozen():
-        if sys.platform == "win32":
-            import ctypes
-            # Child FFmpeg processes inherit this mode; loader failures must
-            # return errors instead of blocking unattended jobs in OS dialogs.
-            ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
-        # Windowed PyInstaller builds have no standard streams.
-        for name in ("stdout", "stderr"):
-            if getattr(sys, name) is None:
-                setattr(sys, name, (logs_root() / "application.log").open("a", encoding="utf-8", buffering=1))
+    if is_frozen() and sys.platform == "win32":
+        import ctypes
+        # Child FFmpeg processes inherit this mode; loader failures must
+        # return errors instead of blocking unattended jobs in OS dialogs.
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
     configure_utf8_stdio()
     args = build_parser().parse_args(argv)
 
@@ -67,13 +62,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         thread_report = Path(args.desktop_smoke).with_suffix(".threads.log")
         thread_log = thread_report.open("w", encoding="utf-8")
         faulthandler.dump_traceback_later(45, repeat=True, file=thread_log)
+        smoke_status = 1
         try:
             with redirect_stdout(transcript), redirect_stderr(transcript):
-                return run_desktop_smoke(args.desktop_smoke)
+                smoke_status = run_desktop_smoke(args.desktop_smoke)
+                return smoke_status
         except Exception:
             import json
             import traceback
-            from pathlib import Path
             Path(args.desktop_smoke).write_text(json.dumps(
                 {"status": "failed", "error": traceback.format_exc(), "transcript": transcript.getvalue()[-40000:]},
                 ensure_ascii=False, indent=2), encoding="utf-8")
@@ -81,8 +77,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         finally:
             faulthandler.cancel_dump_traceback_later()
             thread_log.close()
+            if smoke_status == 0:
+                try:
+                    thread_report.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     if is_frozen():
+        # Windowed PyInstaller builds have no standard streams.
+        if sys.stdout is None or sys.stderr is None:
+            from auto_reframe_core.diagnostics import RotatingLogStream
+
+            log_stream = RotatingLogStream(logs_root() / "application.log")
+            if sys.stdout is None:
+                sys.stdout = log_stream
+            if sys.stderr is None:
+                sys.stderr = log_stream
         from auto_reframe_core.platform_profile import register_installer_mutex
         register_installer_mutex()
     if args.mode == "gui":

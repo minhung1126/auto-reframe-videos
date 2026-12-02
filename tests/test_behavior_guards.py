@@ -19,13 +19,12 @@ from auto_reframe_core.encoder_profiles import (
 )
 from auto_reframe_core.batch_runner import run_video_batch
 from auto_reframe_core.config_store import clear_config, load_config, save_config
-from auto_reframe_core.gui import (
-    CONFIG_EXAMPLE_PATH,
-    CREDIT_SYMBOL,
+from auto_reframe_core.gui import ensure_runtime_directories
+from auto_reframe_core.gui_constants import CONFIG_EXAMPLE_PATH, CREDIT_SYMBOL
+from auto_reframe_core.gui_settings import normalize_target_sets
+from auto_reframe_core.gui_style import (
     choose_cjk_editor_font_family,
     copy_text_to_clipboard,
-    ensure_runtime_directories,
-    normalize_target_sets,
 )
 from auto_reframe_core.output_plans import (
     build_compress_output_plan,

@@ -26,6 +26,8 @@ def main():
     if sys.platform != 'linux':
         parser.error('Use the native desktop build on macOS/Windows')
     directory = args.output_root.resolve()
+    for subdir in ('vendor', 'metadata', 'work', 'dist'):
+        shutil.rmtree(directory / subdir, ignore_errors=True)
     metadata = directory / 'metadata'
     vendor = directory / 'vendor'
     (vendor / 'bin').mkdir(parents=True, exist_ok=True)
@@ -43,9 +45,13 @@ def main():
     (metadata / 'runtime-licenses').mkdir(exist_ok=True)
     for package in ('certifi', 'pyinstaller', 'tkinterdnd2'):
         dist = distribution(package)
+        copied = 0
         for index, file in enumerate(dist.files or []):
             if file.name.upper().startswith(('LICENSE', 'COPYING')):
                 shutil.copyfile(dist.locate_file(file), metadata / 'runtime-licenses' / f'{package}-{index}.txt')
+                copied += 1
+        if copied == 0:
+            raise RuntimeError('Missing runtime license files for ' + package)
     shutil.copyfile(ROOT / "packaging/licenses/tkdnd.txt", metadata / "runtime-licenses/tkdnd.txt")
     commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
     info = {'version': __version__, 'target': 'local-linux', 'commit': commit,
@@ -53,12 +59,15 @@ def main():
     (metadata / 'build-info.json').write_text(json.dumps(info) + '\n', encoding='utf-8')
     env = dict(os.environ, ARV_TARGET='local-linux', ARV_VENDOR_DIR=str(vendor), ARV_METADATA_DIR=str(metadata))
     env.pop('APPLE_SIGN_IDENTITY', None)
-    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
-                    '--workpath', str(directory / 'work'), '--distpath', str(directory / 'dist'),
-                    str(ROOT / 'packaging' / 'desktop.spec')], check=True, cwd=ROOT, env=env)
-    app = directory / 'dist' / 'Auto Reframe Videos'
-    verify_bundle(app, 'local-linux')
-    smoke_bundle(app, 'local-linux', directory / 'smoke.json')
+    try:
+        subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+                        '--workpath', str(directory / 'work'), '--distpath', str(directory / 'dist'),
+                        str(ROOT / 'packaging' / 'desktop.spec')], check=True, cwd=ROOT, env=env)
+        app = directory / 'dist' / 'Auto Reframe Videos'
+        verify_bundle(app, 'local-linux')
+        smoke_bundle(app, 'local-linux', directory / 'smoke.json')
+    finally:
+        shutil.rmtree(directory / 'work', ignore_errors=True)
     print('Frozen Tk/FFmpeg/resource verification passed:', directory / 'smoke.json')
     return 0
 

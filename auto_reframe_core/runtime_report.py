@@ -6,21 +6,25 @@ from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
 
+from auto_reframe_core.config_store import ConfigStoreError
 from auto_reframe_core.diagnostics import diagnostic_report
 from auto_reframe_core.platform_profile import hidden_subprocess_kwargs
 from auto_reframe_core.runtime_paths import tool_path, resource_root, is_frozen
 
 
-def runtime_report(*, require_gui=False, root=None):
+def runtime_report(*, require_gui=False, require_ffmpeg=False, root=None):
     report = diagnostic_report()
     report["gpu"] = "not measured"
     try:
         report["tkinterdnd2"] = version("tkinterdnd2")
     except PackageNotFoundError:
-        report["tkinterdnd2"] = "bundled; see build record"
+        report["tkinterdnd2"] = "bundled; see build record" if is_frozen() else "unavailable"
     build = resource_root() / "build-info.json"
     if build.is_file():
-        report["commit"] = json.loads(build.read_text(encoding="utf-8")).get("commit")
+        try:
+            report["commit"] = json.loads(build.read_text(encoding="utf-8")).get("commit")
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            pass
     elif not is_frozen():
         try:
             result = subprocess.run(
@@ -35,21 +39,27 @@ def runtime_report(*, require_gui=False, root=None):
                 report["commit"] = result.stdout.strip()
         except (OSError, subprocess.TimeoutExpired):
             pass
-    try:
-        process = subprocess.run(
-            [tool_path("ffmpeg"), "-version"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            **hidden_subprocess_kwargs(),
+    for tool_name in ("ffmpeg", "ffprobe"):
+        try:
+            process = subprocess.run(
+                [tool_path(tool_name), "-version"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                **hidden_subprocess_kwargs(),
+            )
+            lines = process.stdout.splitlines() if process.returncode == 0 else []
+            report[tool_name] = lines[0] if lines else "unavailable"
+        except (ConfigStoreError, OSError, subprocess.TimeoutExpired):
+            report[tool_name] = "unavailable"
+    if require_ffmpeg and (
+        report["ffmpeg"] == "unavailable" or report["ffprobe"] == "unavailable"
+    ):
+        raise RuntimeError(
+            "FFmpeg／FFprobe 環境驗證失敗：找不到可用的 ffmpeg 或 ffprobe。"
         )
-        report["ffmpeg"] = (
-            process.stdout.splitlines()[0] if process.returncode == 0 else "unavailable"
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        report["ffmpeg"] = "unavailable"
     owned = root is None
     try:
         if root is None:

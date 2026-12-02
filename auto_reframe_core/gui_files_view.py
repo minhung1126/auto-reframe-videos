@@ -1,7 +1,10 @@
 """Desktop files presentation and interaction."""
 
-import tkinter as tk
-from tkinter import filedialog, ttk
+try:
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = filedialog = ttk = None
 from auto_reframe_core.gui_constants import VIDEO_EXTENSIONS
 
 
@@ -30,6 +33,7 @@ class FilesView:
         self.files_tree.column("name", width=220)
         self.files_tree.column("source", width=600)
         self.files_tree.grid(row=1, column=0, sticky="nsew")
+        self.files_tree.bind("<<TreeviewSelect>>", self._schedule_preview, add="+")
         scroll = ttk.Scrollbar(tab, orient="vertical", command=self.files_tree.yview)
         scroll.grid(row=1, column=1, sticky="ns")
         self.files_tree.configure(yscrollcommand=scroll.set)
@@ -79,6 +83,16 @@ class FilesView:
                 foreground="#b00020",
             ).grid(row=5, column=0, sticky="w", pady=4)
 
+    def _busy_for_file_selection(self):
+        controller = getattr(self, "job_controller", None)
+        return bool(
+            getattr(self, "running", False)
+            or getattr(self, "scan_busy", False)
+            or getattr(self, "preflight_busy", False)
+            or getattr(self, "update_busy", False)
+            or (controller is not None and controller.busy)
+        )
+
     def _refresh_files(self):
         self.files_tree.delete(*self.files_tree.get_children())
         for index, path in enumerate(self.video_files):
@@ -86,12 +100,16 @@ class FilesView:
                 "", "end", iid=str(index), values=(path.name, str(path.parent))
             )
         self.video_count_var.set(f"影片總數：{len(self.video_files)}")
+        if hasattr(self, "_schedule_preview"):
+            self._schedule_preview()
 
     def _drop_videos(self, event):
         self._add_items(self.root.tk.splitlist(event.data))
         return "copy"
 
     def _add_videos(self):
+        if self._busy_for_file_selection():
+            return
         from auto_reframe_core.video_list import VIDEO_EXTENSIONS
 
         files = filedialog.askopenfilenames(
@@ -109,12 +127,14 @@ class FilesView:
             self._add_items(files)
 
     def _add_folder(self):
+        if self._busy_for_file_selection():
+            return
         folder = filedialog.askdirectory(parent=self.root, title="新增資料夾")
         if folder:
             self._add_items((folder,))
 
     def _remove_videos(self):
-        if self.running or self.scan_busy or self.update_busy:
+        if self._busy_for_file_selection():
             return
         selected = {int(item) for item in self.files_tree.selection()}
         self.video_files = tuple(
@@ -123,7 +143,7 @@ class FilesView:
         self._refresh_files()
 
     def _clear_videos(self):
-        if self.running or self.scan_busy or self.update_busy:
+        if self._busy_for_file_selection():
             return
         self.video_files = ()
         self._refresh_files()

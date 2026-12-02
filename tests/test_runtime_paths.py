@@ -48,3 +48,28 @@ class RuntimePathsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 desktop_target(system, machine)
         self.assertEqual(desktop_asset_name('3.0.10', 'windows-x64'), 'auto-reframe-videos-v3.0.10-windows-x64-Setup.exe')
+
+    def test_runtime_report_reports_unavailable_dnd_and_enforces_require_ffmpeg(self):
+        from auto_reframe_core.runtime_report import runtime_report
+        from importlib.metadata import PackageNotFoundError
+        import builtins
+
+        real_import = builtins.__import__
+
+        def block_tk(name, *args, **kwargs):
+            if name in ("tkinter", "tkinterdnd2"):
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+
+        with (
+            patch("auto_reframe_core.runtime_report.is_frozen", return_value=False),
+            patch("auto_reframe_core.runtime_report.version", side_effect=PackageNotFoundError("tkinterdnd2")),
+            patch("auto_reframe_core.runtime_report.subprocess.run", side_effect=FileNotFoundError("missing")),
+            patch("builtins.__import__", side_effect=block_tk),
+        ):
+            report = runtime_report(require_gui=False, require_ffmpeg=False)
+            self.assertEqual(report["tkinterdnd2"], "unavailable")
+            self.assertEqual(report["ffmpeg"], "unavailable")
+            self.assertEqual(report["ffprobe"], "unavailable")
+            with self.assertRaisesRegex(RuntimeError, "FFmpeg"):
+                runtime_report(require_gui=False, require_ffmpeg=True)

@@ -10,9 +10,11 @@ import unittest
 from auto_reframe_core.config_store import ConfigStoreError, load_config, save_config
 from auto_reframe_core.gui_settings import (
     load_effective_settings,
+    merge_settings_overlay,
     normalize_gui_settings,
     normalize_target_sets,
     normalize_watermark_settings,
+    resolve_font_path,
 )
 
 
@@ -138,6 +140,33 @@ class GUISettingsTests(unittest.TestCase):
                     with self.assertRaises(ConfigStoreError) as active:
                         normalize_gui_settings(raw, validation_mode=mode)
                     self.assertEqual(str(full.exception), str(active.exception))
+
+    def test_resolve_font_path_uses_resource_dir_regardless_of_cwd(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resource_dir = root / "app"
+            other_cwd = root / "cwd"
+            resource_dir.mkdir()
+            other_cwd.mkdir()
+            previous = Path.cwd()
+            try:
+                os.chdir(other_cwd)
+                self.assertEqual(
+                    resolve_font_path("fonts/custom.ttf", resource_dir),
+                    resource_dir / "fonts" / "custom.ttf",
+                )
+            finally:
+                os.chdir(previous)
+
+    def test_merge_settings_overlay_preserves_other_mode_targets(self):
+        merged = merge_settings_overlay(
+            self.defaults,
+            {"targets": {"compress": [{"resolution": "720p", "vcodec": "h264"}]}},
+        )
+        self.assertEqual(merged["targets"]["reframe"], self.defaults["targets"]["reframe"])
+        self.assertEqual(merged["targets"]["compress"], [{"resolution": "720p", "vcodec": "h264"}])
 
 
 if __name__ == "__main__":

@@ -30,8 +30,16 @@ WizardSizePercent=120
 CloseApplications=yes
 CloseApplicationsFilter=Auto Reframe Videos.exe
 RestartApplications=no
-AppMutex=AutoReframeVideosDesktop
+AppMutex=AutoReframeVideosDesktop,Global\AutoReframeVideosDesktop
+ShowLanguageDialog=auto
 LicenseFile={#SourcePath}\..\LICENSE
+[Languages]
+#if FileExists(CompilerPath + "Languages\ChineseTraditional.isl")
+Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+#elif FileExists(CompilerPath + "Languages\Unofficial\ChineseTraditional.isl")
+Name: "chinesetraditional"; MessagesFile: "compiler:Languages\Unofficial\ChineseTraditional.isl"
+#endif
+Name: "english"; MessagesFile: "compiler:Default.isl"
 [LangOptions]
 DialogFontName=Microsoft JhengHei UI
 DialogFontSize=10

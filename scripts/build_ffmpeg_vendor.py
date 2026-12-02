@@ -195,6 +195,23 @@ def build_vendor(target, destination):
     if windows:
         provenance['patches'] = {'vpl': 'Restrict legacy wcscpy_s/wcscat_s fallback to old MSVC; MinGW provides these functions.'}
     (destination / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
+    if windows:
+        for stale in licenses.glob('mingw-runtime-*.txt'):
+            stale.unlink(missing_ok=True)
+        toolchain_licenses = msys_root / 'mingw64' / 'share' / 'licenses'
+        selected = [
+            p for p in toolchain_licenses.rglob('*')
+            if p.is_file() and any(
+                word in str(p.relative_to(toolchain_licenses)).lower()
+                for word in ('gcc', 'mingw', 'pthread', 'crt', 'headers')
+            )
+        ]
+        if not selected:
+            raise RuntimeError('Missing MinGW static runtime licenses')
+        for index, path in enumerate(sorted(selected)):
+            shutil.copyfile(path, licenses / f'mingw-runtime-{index}.txt')
+        from scripts.build_desktop import bundle_windows_runtime
+        bundle_windows_runtime(destination, msys_root)
     print('Native FFmpeg vendor bundle:', destination)
 
 

@@ -6,6 +6,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 from typing import Dict, Optional
 
 
@@ -96,7 +97,15 @@ def open_directory(path, profile: Optional[PlatformProfile] = None) -> None:
         return
 
     command = ["open", directory] if p.is_macos else ["xdg-open", directory]
-    subprocess.Popen(command, **hidden_subprocess_kwargs(p))
+    process = subprocess.Popen(command, **hidden_subprocess_kwargs(p))
+
+    def reap():
+        try:
+            process.wait()
+        except Exception:
+            pass
+
+    threading.Thread(target=reap, name="open-directory-reap", daemon=True).start()
 
 
 def hidden_subprocess_kwargs(
@@ -129,17 +138,31 @@ def desktop_asset_name(version, target=None):
 
 
 _installer_mutex = None
+_installer_mutexes = []
 
 
 def register_installer_mutex():
-    """Expose a process-lifetime mutex so Inno Setup refuses a live application."""
+    """Expose process-lifetime mutexes so Inno Setup refuses a live application across sessions."""
     global _installer_mutex
     if current_platform().is_windows:
         import ctypes
         from ctypes import wintypes
-        create = ctypes.windll.kernel32.CreateMutexW
+
+        error_access_denied = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel32.CreateMutexW
         create.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
         create.restype = wintypes.HANDLE
-        _installer_mutex = create(None, False, "AutoReframeVideosDesktop")
-        if not _installer_mutex:
-            raise OSError("Unable to create installer mutex")
+        _installer_mutexes.clear()
+        for name, allow_access_denied in (
+            ("AutoReframeVideosDesktop", False),
+            (r"Global\AutoReframeVideosDesktop", True),
+        ):
+            ctypes.set_last_error(0)
+            handle = create(None, False, name)
+            if not handle:
+                if allow_access_denied and ctypes.get_last_error() == error_access_denied:
+                    continue
+                raise OSError(f"Unable to create installer mutex: {name}")
+            _installer_mutexes.append(handle)
+        _installer_mutex = _installer_mutexes[0] if _installer_mutexes else None

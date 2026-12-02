@@ -122,6 +122,7 @@ class MultiOutputTests(unittest.TestCase):
         config = self.config(max_workers=1)
         _, finals = preflight_outputs(config, 'compress')
         stale = finals[0].with_name(finals[0].name + '.tmp')
+        stale.parent.mkdir(parents=True, exist_ok=True)
         stale.write_bytes(b'incomplete')
         unrelated = finals[0].parent / 'unrelated.tmp'
         unrelated.write_bytes(b'keep')
@@ -134,6 +135,7 @@ class MultiOutputTests(unittest.TestCase):
         config = replace(self.config(), video_files=(self.sources[0],))
         _, finals = preflight_outputs(config, 'compress')
         original = finals[0]
+        original.parent.mkdir(parents=True, exist_ok=True)
         original.write_bytes(b'original target-looking filename')
         config.video_files += (original,)
         with self.assertRaisesRegex(ValueError, '原始影片'):
@@ -151,6 +153,7 @@ class MultiOutputTests(unittest.TestCase):
     def test_existing_actions_touch_only_planned_files(self):
         _, finals = preflight_outputs(self.config(), 'compress')
         for final in finals:
+            final.parent.mkdir(parents=True, exist_ok=True)
             final.write_bytes(b'old')
         unrelated = finals[0].parent / 'unrelated.mp4'
         unrelated.write_bytes(b'keep')

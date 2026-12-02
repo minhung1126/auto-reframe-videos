@@ -1,5 +1,7 @@
 """Shared retry, cancellation, and output lifecycle for both processing modes."""
 
+from pathlib import Path
+
 from auto_reframe_core.output_plans import cleanup_temp_outputs, promote_temp_outputs
 from auto_reframe_core.video_utils import emit_video_progress, h264, h265, tqdm_write
 from auto_reframe_core.job_models import OutputTarget, ResultStatus
@@ -47,12 +49,37 @@ def execute_output_plan(plan, attempts, info, task_info, position_q, *, runner,
                 def ffmpeg_progress(percent, current_attempt=attempt_index, current_label=attempt_label):
                     emit_video_progress(progress_callback, task_info, kind="progress", progress=percent,
                                         phase=phase, attempt=current_attempt, message=current_label)
-            returncode, stderr_log = runner(cmd, info, desc, position_q, debug_log_path,
-                                           progress_callback=ffmpeg_progress,
-                                           **({"task_context": task_context,
-                                               "status_callback": lambda message: emit_video_progress(
-                                                   progress_callback, task_info, kind="stalled", phase=phase, message=message)}
-                                              if task_context is not None else {}))
+            attempt_debug_path = None
+            if debug_log_path:
+                base_debug = Path(debug_log_path)
+                attempt_debug_path = base_debug.with_name(
+                    f"{base_debug.stem}_attempt{attempt_index}{base_debug.suffix}"
+                )
+            extra = (
+                {
+                    "task_context": task_context,
+                    "status_callback": lambda message, current_attempt=attempt_index: emit_video_progress(
+                        progress_callback,
+                        task_info,
+                        kind="stalled",
+                        phase=phase,
+                        attempt=current_attempt,
+                        message=message,
+                    ),
+                    "resume_callback": lambda message, current_attempt=attempt_index: emit_video_progress(
+                        progress_callback,
+                        task_info,
+                        kind="resumed",
+                        phase=phase,
+                        attempt=current_attempt,
+                        message=message,
+                    ),
+                }
+                if task_context is not None
+                else {}
+            )
+            returncode, stderr_log = runner(cmd, info, desc, position_q, attempt_debug_path,
+                                           progress_callback=ffmpeg_progress, **extra)
             if cancelled():
                 return False
             if returncode == 0:

@@ -382,7 +382,8 @@ class PositionQueue(Queue):
 
 
 def run_ffmpeg_with_progress(cmd, info, desc, position_q, debug_log_path=None,
-                             progress_callback=None, *, task_context=None, status_callback=None):
+                             progress_callback=None, *, task_context=None, status_callback=None,
+                             resume_callback=None):
     if task_context is None:
         task_context = getattr(position_q, "context", None)
         if task_context is None and getattr(position_q, "cancellation", None) is not None:
@@ -398,8 +399,9 @@ def run_ffmpeg_with_progress(cmd, info, desc, position_q, debug_log_path=None,
             last_step[0] = percent // 5
             print(f"[進度] {desc}：{percent // 5 * 5}%")
     try:
+        extra = {"on_resume": resume_callback} if resume_callback is not None else {}
         return ProcessRunner(task_context).ffmpeg(cmd, info, report, status=status_callback,
-                                                  debug_path=debug_log_path)
+                                                  debug_path=debug_log_path, **extra)
     finally:
         position_q.put(position)
 
@@ -413,6 +415,8 @@ def run_parallel(tasks, process_fn, workers, progress_callback=None, *, task_con
         positions.put(index)
     results = {}
     for task in tasks:
+        if context.cancellation.cancelled:
+            break
         emit_video_progress(progress_callback, task, kind="queued", progress=0, phase="等待處理")
 
     def execute_task(task):

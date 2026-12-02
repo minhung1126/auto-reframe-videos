@@ -176,9 +176,11 @@ auto_reframe_core/gui_options.py
 - 未完成輸出只寫入 `.tmp`；整組成功後才 promotion。取消或失敗要清理本次 `.tmp`，
   已完成的 final 輸出則保留。
 
-取消與子程序生命週期由 `auto_reframe_core.video_utils.FFmpegCancellation`、
-`run_ffmpeg_with_progress()`、`run_parallel()` 與 `tests/test_cancellation.py`
-共同守衛。
+取消與子程序生命週期由 `auto_reframe_core/process_runner.py`（`ProcessRunner`、
+`ProcessCancellation`、`TaskCancelled`）、`auto_reframe_core/job_controller.py`、
+`auto_reframe_core/job_models.py`（`TaskContext`）、`auto_reframe_core/video_utils.py`
+相容介面（`FFmpegCancellation`、`run_ffmpeg_with_progress()`、`run_parallel()`）、
+`tests/test_cancellation.py` 與 `tests/test_job_services.py` 共同守衛。
 
 ## GUI 與設定檔契約
 
@@ -200,9 +202,9 @@ auto_reframe_core/gui_options.py
   檢查所有實際輸出、寫入權限、跨來源碰撞與原始檔保護。不得靜默覆寫碰撞。
 - GUI／CLI／Python API 支援選填 `output_subfolder`，只能是單一有效資料夾名稱。輸出規劃快照、鎖及碰撞檢查必須包含該名稱。
 - 所有工作由 `JobController`／`TaskContext` 持有 job ID、取消與輸出所有權；內部不可再把取消物件動態掛到 queue。`PositionQueue` 僅供既有 callback API 相容。
-- 輸出鎖必須跨程序、按固定順序取得，涵蓋 tmp 清理到提交；設定使用 `ConfigSession` 做內容版本檢查及唯一暫存檔原子寫入。
-- GUI 背景工作不得全域 redirect stdout/stderr；事件以 job ID 過濾、進度合併、每次 drain 有預算。取消不可等候事件佇列；Tk 主執行緒不可 join 或回收子程序。
-- CLI 保留 `--input-dir`、`--output-dir`。所有來源／輸出規劃維持既有命名與取消、tmp 清理、promotion 契約。
+- 輸出鎖必須跨程序、按固定順序取得，涵蓋 tmp 清理到提交；第二階段（`docs/REFACTOR_PLAN.md` 第 9 節 PR 7）已核定將 `.arv-output-<sha256>.lock` 移至 `user_data_root() / "locks/"`，且 preflight 寫入權限檢查不於確認前建立輸出目標子資料夾。設定使用 `ConfigSession` 做內容版本檢查及唯一暫存檔原子寫入。
+- GUI 背景工作不得全域 redirect stdout/stderr；事件以 job ID 過濾、進度合併、每次 drain 有預算。取消不可等候事件佇列；Tk 主執行緒不可 join 或回收子程序。`Escape` 僅用於關閉對話框與預覽視窗，主視窗不得綁定無確認直接中止轉碼的裸 `Escape`（第二階段 PR 8 修正）。
+- CLI 保留 `--input-dir`、`--output-dir` 與選填 `--output-subfolder`。所有來源／輸出規劃維持既有命名與取消、tmp 清理、promotion 契約。
 - 設定檔寫入必須維持版本驗證、UTF-8 與 temporary-file replace 的原子流程。
 - Tk widget 只能在主執行緒更新；背景處理、更新檢查與下載結果透過 queue／`after()`
   回到主執行緒。
@@ -271,51 +273,91 @@ run.bat                         Windows GUI 啟動器
 run.command                     macOS GUI 啟動器
 config.json.example             GUI 已提交預設值
 auto_reframe_core/
+  __init__.py                   套件標記
   __main__.py                   `python -m auto_reframe_core` 統一入口
   cli.py                        GUI／Reframe／Compress mode 路由
   reframe.py                    ReframeConfig、處理器與工作協調
   compress.py                   CompressConfig、處理器與工作協調
-  gui.py                        Tk GUI、設定、背景工作與更新 UI
-  video_utils.py                FFprobe、bitrate、進度、平行化與取消
-  batch_runner.py               掃描 input、清理 tmp、批次總結
-  config_store.py               版本化 GUI 設定讀寫
-  runtime_paths.py              唯讀資源與使用者設定、watermark、logs 路徑
-  video_list.py                 原始影片清單、資料夾掃描與去重
-  desktop_smoke.py              成品 Tk／軟體轉碼自我測試
-  encoder_profiles.py           硬體編碼探測與 encoder args
+  batch_runner.py               BatchService、快照驗證與批次總結
+  job_models.py                 JobRequest、TaskContext、JobEvent 與結果模型
+  job_controller.py             工作狀態機與有界 EventBuffer
+  job_errors.py                 錯誤分類與 Windows sharing retry
+  process_runner.py             受管子程序登錄、取消、-progress 與 pipe 排空
+  ffmpeg_execution.py           硬體回退重試與輸出生命週期
   ffmpeg_graphs.py              Reframe／Compress filter graph
-  gui_options.py                GUI label/key、比例解析、PNG 掃描
-  output_plans.py               尺寸、命名、去重、tmp/final 計畫
-  platform_profile.py           平台差異、worker 上限、Windows pause
+  encoder_profiles.py           硬體編碼探測與 encoder args
+  output_plans.py               尺寸、命名、去重、交易與 tmp/final 計畫
+  output_locks.py               OS 檔案鎖與路徑正規化身分
   reframe_geometry.py           裁切、置中、補邊與 final canvas
-  target_specs.py               targets 驗證與正規化
   text_layout.py                受保護的 top/video/bottom 排版
-  update_installer.py           交易式安裝、備份、回滾、重啟
-  updater.py                    Release 查詢、下載、驗證與 staging
-  version.py                    VERSION／__version__
   watermark.py                  浮水印驗證與 overlay helpers
+  target_specs.py               targets 驗證與正規化
+  video_list.py                 原始影片清單、資料夾掃描與去重
+  video_utils.py                FFprobe、bitrate、進度、平行化與相容介面
+  preview.py                    非同步可取消單幀預覽服務
+  config_store.py               版本化 GUI 設定讀寫與 ConfigSession
+  config_migration.py           v3.0.14～v3.0.18 舊設定自動遷移（v3.0.19 移除）
+  runtime_paths.py              唯讀資源與使用者設定、watermark、logs 路徑
+  runtime_report.py             GUI／Tk／TkDND／FFmpeg 執行環境報告
+  diagnostics.py                輪替本機日誌與資料最少化診斷匯出
+  platform_profile.py           平台差異、worker 上限、DPI 與 mutex
+  gui.py                        GUI 啟動組裝與設定復原協調
+  gui_constants.py              GUI 常數、標籤與路徑定義
+  gui_options.py                GUI label/key、比例解析、PNG 掃描
+  gui_style.py                  共用 Tk 樣式、DPI 幾何、捲動與快捷鍵
+  gui_settings.py               Tk 無關設定驗證與有效設定載入
+  gui_dialogs.py                可捲動確認／衝突對話框與日誌格式化
+  gui_files_view.py             待處理影片清單與輸出位置頁籤
+  gui_modes_view.py             Reframe／Compress／進階設定頁籤
+  gui_settings_view.py          GUI 設定收集、套用與欄位錯誤提示
+  gui_activity_view.py          處理進度表格與事件日誌頁籤
+  gui_job_view.py               工作控制、事件排空與視窗關閉流程
+  gui_results_view.py           結果操作列、錯誤詳情與重試失敗項目
+  gui_preview_view.py           單幀預覽視窗與防抖排程
+  gui_update_view.py            關於／更新頁籤與更新互動流程
+  gui_smoke.py                  完整 GUI 流程自動化自我測試
+  desktop_smoke.py              成品 Tk／軟體轉碼自我測試
+  updater.py                    Release 查詢、下載、驗證與 staging
+  update_installer.py           交易式安裝、備份、回滾、重啟
+  version.py                    VERSION／__version__
 packaging/
   desktop.spec                  PyInstaller 明確資源清單與 windowed 入口
   windows.iss                   目前／所有使用者安裝、使用中升級阻擋、保留使用者資料
   ffmpeg-sources.json            FFmpeg 與靜態依賴確切來源 commit／SHA-256
   runtime-licenses.json          Python／Tcl／Tk 授權文字固定來源與雜湊
+  requirements-build.txt         桌面建置固定依賴
+  licenses/tkdnd.txt             隨附 TkDND 授權文字
 scripts/
   build_desktop.py               原生三架構建置、授權與 FFmpeg 功能檢查
   build_ffmpeg_vendor.py         三平台固定原始碼建置 FFmpeg、硬體 headers、授權與來源紀錄
   prepare_desktop_vendor.py      雜湊固定與安全解壓 FFmpeg bundle
+  desktop_icons.py               桌面安裝圖示產生工具
   verify_desktop.py              資源、隱私、最低 OS、清空 PATH 的成品測試
   verify_desktop_set.py          三份未簽署安裝檔的版本、commit、checksum gate
   verify_frozen_local.py         Linux 實際打包及清空 PATH 的 Tk／轉碼驗證（非分發成品）
-  build_release.py              Release allowlist、manifest、ZIP、checksum
-  verify_release.py             用 updater staging 驗證 Release
+  build_release.py               Release allowlist、manifest、ZIP、checksum
+  verify_release.py              用 updater staging 驗證 Release
+  check_runtime.py               執行環境驗證 CLI（--require-gui）
 tests/
   test_entrypoint.py             統一入口、模式路由與 Windows UTF-8
-  test_behavior_guards.py       版面、graph、targets、GUI、浮水印守衛
-  test_cancellation.py          中斷與 FFmpeg 子程序終止
-  test_release_builder.py       Release allowlist、manifest、字型來源
-  test_updater.py               下載、解壓、安裝、回滾安全性
-  test_video_info.py            FFprobe rotation／display dimensions
-  input_smoke.py                真實影片短片 smoke test
+  test_behavior_guards.py        版面、graph、targets、GUI、浮水印守衛
+  test_cancellation.py           中斷與 FFmpeg 子程序終止
+  test_job_services.py           行程管理、跨程序鎖、設定遷移與控制器測試
+  test_processing_lifecycle.py   批次準備、輸出交易、備份回滾與生命週期測試
+  test_progress_reporting.py     進度事件、預估與 GUI 歷史格式測試
+  test_gui_background.py         GUI 背景掃描／執行／取消與無鎖定行為測試
+  test_gui_confirmation.py       可捲動確認／衝突對話框與長摘要測試
+  test_gui_settings.py           GUI 設定驗證與持久化測試
+  test_preview_workflows.py      單幀預覽與結果操作流程測試
+  test_video_selection.py        多檔／資料夾掃描、去重與確認資訊測試
+  test_watermark_settings.py     浮水印設定驗證與儲存測試
+  test_runtime_paths.py          資源／使用者資料與日誌路徑測試
+  test_release_builder.py        Release allowlist、manifest、字型來源
+  test_updater.py                下載、解壓、安裝、回滾安全性
+  test_desktop_build.py          桌面打包、hdiutil 重試與 vendor 驗證測試
+  test_desktop_updates.py        桌面手動更新路徑與目標選擇測試
+  test_video_info.py             FFprobe rotation／display dimensions
+  input_smoke.py                 真實影片短片 smoke test
 ```
 
 新增共用功能時先放到對應模組，不要重新把平台判斷、輸出命名、graph、文字排版、

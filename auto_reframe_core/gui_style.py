@@ -1,13 +1,30 @@
 """Shared desktop presentation helpers."""
 
-import tkinter as tk
-from tkinter import font as tkfont, ttk
+try:
+    import tkinter as tk
+    from tkinter import font as tkfont, ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = tkfont = ttk = None
+
 from auto_reframe_core.gui_constants import CJK_EDITOR_FONT_CANDIDATES
 from auto_reframe_core.platform_profile import current_platform
+
+_MISSING_TKINTER_MESSAGE = (
+    "此 Python 未包含 Tkinter。Windows 請重新安裝含 Tcl/Tk 的 Python；"
+    "macOS 請安裝 python.org 版本或對應的 tkinter 套件。"
+)
+
+
+def require_tkinter():
+    if tk is None:
+        raise SystemExit(_MISSING_TKINTER_MESSAGE)
+    return tk
 
 
 def create_gui_root(*, require_dnd=False):
     """Keep one Tk interpreter even when the optional drag/drop extension fails."""
+    if tk is None:
+        raise ImportError("No module named 'tkinter'")
     from auto_reframe_core.platform_profile import initialize_gui_platform
 
     initialize_gui_platform()
@@ -74,10 +91,11 @@ def build_cjk_editor_font(root):
     return editor_font
 
 
-class ScrollableTab(ttk.Frame):
+class ScrollableTab(ttk.Frame if ttk is not None else object):
     """A notebook tab whose content remains reachable in short windows."""
 
     def __init__(self, parent, *, padding=0):
+        require_tkinter()
         super().__init__(parent)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
@@ -97,10 +115,21 @@ class ScrollableTab(ttk.Frame):
         self.content.bind("<Configure>", self._update_scroll_region)
         self.canvas.bind("<Configure>", self._resize_content)
         top = self.winfo_toplevel()
-        self._wheel_bindings = [
-            (sequence, top.bind(sequence, self._wheel, add="+"))
-            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>")
-        ]
+        tabs = getattr(top, "_scrollable_tabs", None)
+        if tabs is None:
+            tabs = []
+            top._scrollable_tabs = tabs
+
+            def dispatch(event, registered=tabs):
+                for tab in list(registered):
+                    if tab._wheel(event) == "break":
+                        return "break"
+                return None
+
+            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                top.bind(sequence, dispatch, add="+")
+        tabs.append(self)
+        self._wheel_host = top
         self.bind("<Destroy>", self._remove_wheel_bindings, add="+")
 
     def _update_scroll_region(self, _event=None):
@@ -111,6 +140,13 @@ class ScrollableTab(ttk.Frame):
 
     def _wheel(self, event):
         widget = event.widget
+        if isinstance(widget, str):
+            try:
+                widget = self.nametowidget(widget)
+            except Exception:
+                return None
+        if not hasattr(widget, "winfo_class"):
+            return None
         if widget.winfo_class() in {
             "Text",
             "Listbox",
@@ -119,24 +155,29 @@ class ScrollableTab(ttk.Frame):
             "Scrollbar",
             "TScrollbar",
         }:
-            return
+            return None
         ancestor = widget
         while ancestor is not None and ancestor != self:
             ancestor = getattr(ancestor, "master", None)
         if ancestor != self:
-            return
+            return None
+        first, last = self.canvas.yview()
+        if first <= 0.0 and last >= 1.0:
+            return None
         units = current_platform().wheel_units(
             getattr(event, "delta", 0), getattr(event, "num", None)
         )
         if units:
             self.canvas.yview_scroll(units, "units")
             return "break"
+        return None
 
     def _remove_wheel_bindings(self, event):
         if event.widget == self:
-            top = self.winfo_toplevel()
-            for sequence, binding in self._wheel_bindings:
-                top.unbind(sequence, binding)
+            top = getattr(self, "_wheel_host", None)
+            tabs = getattr(top, "_scrollable_tabs", None)
+            if isinstance(tabs, list) and self in tabs:
+                tabs.remove(self)
 
 
 def configure_styles(root, style):
@@ -165,4 +206,3 @@ def install_shortcuts(app):
 
         app.root.bind(f"<{modifier}-{key}>", invoke, add="+")
     app.files_tree.bind("<Delete>", lambda _: app._remove_videos())
-    app.root.bind("<Escape>", lambda _: app.stop_job(), add="+")

@@ -91,7 +91,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes python3-tk xvfb xauth
+          sudo apt-get install --yes python3-tk ffmpeg xvfb xauth
+
+      - name: Ensure FFmpeg is available on macOS
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+
+      - name: Ensure FFmpeg is available on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress --yes
+          }
 
       - name: Install GUI drag/drop dependency
         run: python -m pip install -r requirements.txt
@@ -100,9 +115,9 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            xvfb-run -a python -m scripts.check_runtime --require-gui --report build/runtime.json
+            xvfb-run -a python -m scripts.check_runtime --require-gui --require-ffmpeg --report build/runtime.json
           else
-            python -m scripts.check_runtime --require-gui --report build/runtime.json
+            python -m scripts.check_runtime --require-gui --require-ffmpeg --report build/runtime.json
           fi
 
       - name: Save runtime evidence

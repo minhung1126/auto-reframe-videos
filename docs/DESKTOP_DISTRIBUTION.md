@@ -22,17 +22,19 @@ uninstall retain these data. Unsigned build policy is unchanged.
 
 Resources resolve from the source root or PyInstaller `_MEIPASS`. Frozen tools use shipped
 binaries. Linux development data uses `$XDG_CONFIG_HOME/Auto Reframe Videos`. No first-launch
-workspace dialog, `workspace.json`, legacy import/migration, or automatic input/output creation
-exists. GUI text is saved in config, without text-file fallback. The About page opens the actual
-config with the default application, first atomically creating complete defaults if absent;
-external changes load on next launch, and users are instructed to close before editing.
+workspace dialog, `workspace.json`, legacy root entrypoint, or automatic `input/`/`output/`
+creation exists; only `config.json` (with referenced text/PNG settings when unset) retains a
+bounded five-release migration window in `v3.0.14`–`v3.0.18`, disabled and scheduled for removal
+starting `v3.0.19`. GUI text is saved in config, without text-file fallback. The About page opens
+the actual config with the default application, first atomically creating complete defaults if
+absent; external changes load on next launch, and users are instructed to close before editing.
 
 Both modes share original-file selection with multi-file/folder native drag/drop, deduplication,
 readability feedback and an immutable running-task snapshot. Default output is `auto-reframe/`
 beside each source; specified-folder mode combines outputs. Preflight rejects cross-source path
 collisions or original-file overwrite and probes actual destination writes. Confirmation shows
 count, mode and every destination. Existing output actions apply only to planned files.
-CLI supports `--input-dir` and `--output-dir` without a workspace.
+CLI supports `--input-dir`, `--output-dir` and optional `--output-subfolder` without a workspace.
 
 Native drag/drop uses pinned `tkinterdnd2==0.4.3` / TkDND 2.9.3 (macOS arm64), 2.9.4 (other targets) with Tcl/Tk 8.x. The spec includes
 only the target platform native directory. Build/audit gates require its binaries and both wrapper
@@ -176,12 +178,15 @@ signature. Application and installer build metadata records `signed: false` for 
 
 ## Automated and physical acceptance
 
-The frozen executable's `--desktop-smoke REPORT.json` invokes the bundled Tk and creates synthetic
-one-second media with Chinese/space paths. It tests software Reframe/Compress, H.264/H.265,
-multiline Chinese captions with literal `%`, PNG opacity and two targets per mode. It requires
-four complete valid MP4 outputs and no remaining `.tmp` files. The build invokes it with empty PATH
-and without external Python/Tcl/Tk environment overrides; all test media stays in temporary storage.
-This establishes bundled resource use, not full clean-machine or hardware qualification.
+The frozen executable's `--desktop-smoke REPORT.json` initializes the bundled Tk and TkDND
+drop target, creates synthetic one-second media with Chinese/space paths, exercises
+`AutoReframeGUI` (file drop, file list, custom Chinese/space output subfolder, Reframe and
+Compress workflows, save and restore), and runs software Reframe/Compress across H.264/H.265
+with multiline Chinese captions containing literal `%`, PNG opacity and two targets per mode. It
+requires four complete valid MP4 outputs and no remaining `.tmp` files. The build invokes it with
+empty PATH and without external Python/Tcl/Tk environment overrides; all test media stays in
+temporary storage. This establishes bundled resource use, not full clean-machine or hardware
+qualification.
 
 Record evidence per target, installer version, machine, OS and GPU in this checklist:
 
@@ -242,7 +247,7 @@ OS, installer version and scope. No native qualification or screenshot evidence 
 in the Linux implementation environment; do not mark this gate passed from `.iss` alone.
 
 
-## v3.0.14 refactor qualification
+## v3.0.14–v3.0.15 refactor qualification
 
 CI and desktop jobs select Python 3.12. `scripts.check_runtime --require-gui`
 requires Tcl/Tk 8.x and a real TkDND root and stores Python, Tk, TkDND,
@@ -250,14 +255,17 @@ FFmpeg, OS, CPU and scaling evidence. A skipped GUI suite cannot satisfy this ga
 Frozen smoke now constructs `AutoReframeGUI` and operates the file list, native
 TkDND registration, custom output subfolder, both modes, save and restore,
 before exercising both codecs and watermarks with PATH cleared.
+`v3.0.14` (`ea9bbae`) also added bounded retry for transient macOS `hdiutil`
+`Resource busy` contention, and `v3.0.15` (`12f9936`) added scrollable,
+screen-bounded confirmation and conflict dialogs that keep action buttons visible.
 
-Linux development verification additionally passed on Python 3.13.5,
+Linux development verification at Phase 1 additionally passed on Python 3.13.5,
 Tcl/Tk 8.6.16, TkDND 2.9.4 and FFmpeg 7.1.5. This is a core/GUI/frozen
 verification result, not qualification of native installers or a change to the
 supported desktop Python baseline. CI artifacts supply the final commit and
 native runtime records.
 
-The following v3.0.14 physical-device evidence remains Pending: Windows 11 and
+The following v3.0.14–v3.0.15 physical-device evidence remains Pending: Windows 11 and
 Windows 10 22H2 install/upgrade/uninstall in both scopes; app and installer at
 100/125/150/200% DPI and across monitors; macOS arm64/x64, Retina, external
 displays and the minimum-OS candidate; IME/trackpad behavior; UNC/long paths,
@@ -265,3 +273,5 @@ external/network disks; real GPU sessions, VFR/long media and native-player
 compatibility. Record version, commit, OS, CPU/GPU, Python/Tk, scaling and result
 when equipment becomes available. No hardware, minimum-OS or unsigned-install
 experience claim follows from the automated tests alone.
+Phase 2 convergence items from the `v3.0.15` code review are tracked in
+`docs/REFACTOR_PLAN.md` Section 9.

@@ -2,8 +2,8 @@
 
 from collections import OrderedDict
 from enum import Enum
-from queue import Queue, Empty
-from threading import Lock, Thread
+from queue import Empty
+from threading import Condition, Lock, Thread
 
 from auto_reframe_core.job_models import JobEvent, TaskContext
 
@@ -44,62 +44,168 @@ _TRANSITIONS = {
 }
 
 
+_JOB_TERMINAL_KINDS = frozenset(
+    {
+        "done",
+        "error",
+        "cancelled",
+        "preflight_error",
+        "scan_error",
+        "update_install_error",
+        "update_check_error",
+        "update_staged",
+        "update_check_done",
+        "scan_done",
+        "preflight_done",
+        "job_ready",
+        "preview_done",
+        "preview_error",
+    }
+)
+_VIDEO_TERMINAL_KINDS = frozenset({"completed", "failed", "cancelled", "skipped"})
+
+
 class EventBuffer:
-    """Progress coalesces; bounded lifecycle backpressure never blocks cancellation."""
+    """Chronological ordered queue with in-place progress coalescing and non-blocking cancellation."""
 
     def __init__(self, maxsize=2048, progress_limit=1024):
-        self.control = Queue(maxsize=maxsize)
-        self.progress = OrderedDict()
+        self.maxsize = maxsize
         self.progress_limit = progress_limit
         self.lock = Lock()
+        self._condition = Condition(self.lock)
+        self._items = OrderedDict()
+        self._control_count = 0
+        self._progress_count = 0
+        self._seq = 0
+        self._closed = False
+        self._cancelled_jobs = OrderedDict()
+
+    @staticmethod
+    def _unpack(item):
+        if isinstance(item, JobEvent):
+            return item.job_id, item.kind, item.payload
+        kind, payload = item
+        return "", kind, payload
+
+    @staticmethod
+    def _coalesce_key(job_id, kind, payload):
+        if kind == "update_progress":
+            return ("coalesce", job_id, "update_progress")
+        if kind == "video_progress":
+            event_kind = getattr(payload, "kind", "")
+            index = getattr(payload, "index", None)
+            if isinstance(index, int) and event_kind in {"queued", "progress", "stalled"}:
+                return ("coalesce", job_id, "video_progress", index)
+        return None
 
     def put(self, item):
-        kind, payload = (
-            (item.kind, item.payload) if isinstance(item, JobEvent) else item
-        )
-        if kind in {"video_progress", "update_progress", "log"}:
-            event_kind = getattr(payload, "kind", "")
-            if kind != "video_progress" or event_kind in {"progress", "stalled"}:
-                key = (getattr(item, "job_id", ""), kind, getattr(payload, "index", 0))
-                with self.lock:
-                    self.progress[key] = item
-                    if len(self.progress) > self.progress_limit:
-                        self.progress.popitem(last=False)
+        job_id, kind, payload = self._unpack(item)
+        key = self._coalesce_key(job_id, kind, payload)
+        with self._condition:
+            if self._closed:
                 return
-        self.control.put(item)
+            if key is not None:
+                if job_id in self._cancelled_jobs:
+                    return
+                if key in self._items:
+                    self._items[key] = item
+                    return
+                self._items[key] = item
+                self._progress_count += 1
+                if self._progress_count > self.progress_limit:
+                    for existing_key in self._items:
+                        if existing_key[0] == "coalesce":
+                            del self._items[existing_key]
+                            self._progress_count -= 1
+                            break
+                return
+
+            if (
+                kind == "video_progress"
+                and getattr(payload, "kind", "") in _VIDEO_TERMINAL_KINDS
+                and isinstance(getattr(payload, "index", None), int)
+            ):
+                stale_key = ("coalesce", job_id, "video_progress", payload.index)
+                if stale_key in self._items:
+                    del self._items[stale_key]
+                    self._progress_count -= 1
+
+            if kind in _JOB_TERMINAL_KINDS:
+                seq = self._seq
+                self._seq += 1
+                self._items[("seq", seq)] = item
+                self._control_count += 1
+                return
+
+            if job_id in self._cancelled_jobs:
+                if self._control_count >= self.maxsize:
+                    return
+                seq = self._seq
+                self._seq += 1
+                self._items[("seq", seq)] = item
+                self._control_count += 1
+                return
+
+            while (
+                self._control_count >= self.maxsize
+                and not self._closed
+                and job_id not in self._cancelled_jobs
+            ):
+                self._condition.wait(timeout=0.05)
+
+            if self._closed or (
+                job_id in self._cancelled_jobs and self._control_count >= self.maxsize
+            ):
+                return
+            seq = self._seq
+            self._seq += 1
+            self._items[("seq", seq)] = item
+            self._control_count += 1
 
     def get_nowait(self):
-        try:
-            item = self.control.get_nowait()
-            # Deliver pending progress before this video's terminal state.
-            if isinstance(item, JobEvent) and item.kind == "video_progress":
-                if getattr(item.payload, "kind", "") in {
-                    "completed",
-                    "failed",
-                    "cancelled",
-                    "skipped",
-                }:
-                    with self.lock:
-                        self.progress.pop(
-                            (item.job_id, item.kind, item.payload.index), None
-                        )
+        with self._condition:
+            if not self._items:
+                raise Empty
+            key, item = self._items.popitem(last=False)
+            if key[0] == "coalesce":
+                self._progress_count -= 1
+            else:
+                self._control_count -= 1
+                self._condition.notify_all()
             return item
-        except Empty:
-            with self.lock:
-                if self.progress:
-                    return self.progress.popitem(last=False)[1]
-            raise
+
+    def cancel_job(self, job_id):
+        with self._condition:
+            self._cancelled_jobs[job_id] = None
+            self._cancelled_jobs.move_to_end(job_id)
+            while len(self._cancelled_jobs) > 256:
+                self._cancelled_jobs.popitem(last=False)
+            stale = [
+                key
+                for key in self._items
+                if key[0] == "coalesce" and key[1] == job_id
+            ]
+            for key in stale:
+                del self._items[key]
+                self._progress_count -= 1
+            self._condition.notify_all()
+
+    def close(self):
+        with self._condition:
+            self._closed = True
+            self._condition.notify_all()
 
     def qsize(self):
         with self.lock:
-            return self.control.qsize() + len(self.progress)
+            return len(self._items)
 
 
 class JobController:
-    def __init__(self, event_sink=None):
+    def __init__(self, event_sink=None, *, log_dir=None):
         self.state = JobState.IDLE
         self.context = None
         self.event_sink = event_sink
+        self.log_dir = log_dir
         self.completed = False
         self.close_when_finished = False
 
@@ -116,7 +222,7 @@ class JobController:
 
     def begin(self, state):
         self.transition(state)
-        self.context = TaskContext(event_sink=self.event_sink)
+        self.context = TaskContext(event_sink=self.event_sink, log_dir=self.log_dir)
         self.completed = False
         return self.context
 
@@ -142,6 +248,9 @@ class JobController:
             return
         self.transition(JobState.CANCELLING)
         self.context.cancellation.request()
+        owner = getattr(self.event_sink, "__self__", None)
+        if isinstance(owner, EventBuffer):
+            owner.cancel_job(self.context.job_id)
         Thread(
             target=self.context.cancellation.cancel, name="job-cancel", daemon=True
         ).start()

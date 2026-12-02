@@ -16,39 +16,82 @@ from auto_reframe_core.gui_settings import (
     normalize_gui_settings,
     normalize_target_sets,
     normalize_watermark_settings,
+    resolve_font_path,
 )
 from auto_reframe_core.runtime_paths import is_frozen, tool_path
-import tkinter as tk
-from tkinter import messagebox
+try:
+    import tkinter as tk
+    from tkinter import messagebox
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = messagebox = None
 from auto_reframe_core.gui_constants import CONFIG_PATH, MODE_LABELS, SCRIPT_DIR
 
 
 class SettingsView:
-    def _show_field_error(self, message):
+    def _clear_field_errors(self):
         if hasattr(self, "field_error_var"):
-            self.field_error_var.set(str(message))
-        variables = {
-            "output_subfolder": "output_subfolder_var",
-            "output_folder": "output_folder_var",
-            "workers": "workers_var",
-            "font_path": "font_path_var",
-            "font_color": "font_color_var",
-            "top_font_size": "top_font_size_var",
-            "bottom_font_size": "bottom_font_size_var",
-            "text_margin": "text_margin_var",
-            "top_spacing": "top_spacing_var",
-            "bottom_spacing": "bottom_spacing_var",
-        }
-        variable = next(
-            (
-                getattr(self, name, None)
-                for key, name in variables.items()
-                if key in str(message)
-            ),
-            None,
-        )
+            self.field_error_var.set("")
+        traces = getattr(self, "_invalid_field_traces", None)
+        if isinstance(traces, dict):
+            for variable, (trace_id, widget) in list(traces.items()):
+                try:
+                    variable.trace_remove("write", trace_id)
+                except Exception:
+                    pass
+                try:
+                    if hasattr(widget, "state"):
+                        widget.state(["!invalid"])
+                except Exception:
+                    pass
+            traces.clear()
+
+    def _show_field_error(self, message):
+        self._clear_field_errors()
+        text = str(message)
+        if hasattr(self, "field_error_var"):
+            self.field_error_var.set(text)
+        variable = None
+        for mode in MODE_LABELS:
+            for suffix, attr in (
+                ("width_ratio", "watermark_width_ratio_vars"),
+                ("opacity", "watermark_opacity_vars"),
+                ("margin", "watermark_margin_vars"),
+                ("file", "watermark_file_vars"),
+            ):
+                if f"watermarks.{mode}.{suffix}" in text:
+                    variable = getattr(self, attr, {}).get(mode)
+                    break
+            if variable is not None:
+                break
+        if variable is None:
+            if "浮水印" in text and hasattr(self, "_mode_key"):
+                variable = getattr(self, "watermark_file_vars", {}).get(self._mode_key())
+            else:
+                variables = (
+                    ("output_subfolder", "output_subfolder_var"),
+                    ("output_folder", "output_folder_var"),
+                    ("輸出資料夾", "output_folder_var"),
+                    ("workers", "workers_var"),
+                    ("font_path", "font_path_var"),
+                    ("font_color", "font_color_var"),
+                    ("top_font_size", "top_font_size_var"),
+                    ("bottom_font_size", "bottom_font_size_var"),
+                    ("text_margin", "text_margin_var"),
+                    ("top_spacing", "top_spacing_var"),
+                    ("bottom_spacing", "bottom_spacing_var"),
+                )
+                variable = next(
+                    (
+                        getattr(self, name, None)
+                        for key, name in variables
+                        if key in text
+                    ),
+                    None,
+                )
         if variable is None or not hasattr(self, "notebook"):
             return
+        if not hasattr(self, "_invalid_field_traces"):
+            self._invalid_field_traces = {}
 
         def visit(widget):
             try:
@@ -63,11 +106,24 @@ class SettingsView:
                         widget.selection_range(0, "end")
                     if hasattr(widget, "state"):
                         widget.state(["invalid"])
-                        variable.trace_add(
-                            "write", lambda *_: widget.state(["!invalid"])
-                        )
+
+                        def clear_invalid(*_, var=variable, target=widget):
+                            traces = getattr(self, "_invalid_field_traces", {})
+                            entry = traces.pop(var, None)
+                            if entry is not None:
+                                try:
+                                    var.trace_remove("write", entry[0])
+                                except Exception:
+                                    pass
+                            try:
+                                target.state(["!invalid"])
+                            except Exception:
+                                pass
+
+                        trace_id = variable.trace_add("write", clear_invalid)
+                        self._invalid_field_traces[variable] = (trace_id, widget)
                     return True
-            except tk.TclError:
+            except Exception:
                 pass
             return any(visit(child) for child in widget.winfo_children())
 
@@ -142,9 +198,7 @@ class SettingsView:
                 lambda *_, m=mode: self._sync_watermark_position_var(m),
             )
 
-        font_path = Path(str(settings["font_path"]))
-        if not font_path.is_absolute():
-            font_path = self.resource_dir / font_path
+        font_path = resolve_font_path(settings["font_path"], self.resource_dir)
         self.font_path_var = tk.StringVar(value=str(font_path))
         self.font_color_var = tk.StringVar(value=str(settings["font_color"]))
         self.top_font_size_var = tk.StringVar(value=str(settings["top_font_size"]))
@@ -207,9 +261,7 @@ class SettingsView:
         if mode == "compress":
             return mode, CompressConfig(**common)
 
-        font_path = Path(settings["font_path"]).expanduser()
-        if not font_path.is_absolute():
-            font_path = self.resource_dir / font_path
+        font_path = resolve_font_path(settings["font_path"], self.resource_dir)
         config = ReframeConfig(
             **common,
             final_ratio=tuple(settings["final_ratio"]),
@@ -274,7 +326,7 @@ class SettingsView:
         except ConfigStoreError as exc:
             raise ValueError(str(exc)) from exc
         if portable_paths:
-            font_path = Path(settings["font_path"]).expanduser()
+            font_path = resolve_font_path(settings["font_path"], self.resource_dir)
             if (
                 font_path.resolve()
                 == (self.resource_dir / "fonts" / "NotoSerifTC.ttf").resolve()
@@ -300,6 +352,7 @@ class SettingsView:
             self._show_field_error(str(exc))
             messagebox.showerror("無法儲存設定", str(exc), parent=self.root)
             return
+        self._clear_field_errors()
         self.settings = deepcopy(settings)
         self.watermark_settings = normalize_watermark_settings(self.settings)
         self.status_var.set(f"設定已儲存：{self.config_session.path.name}")
@@ -318,6 +371,7 @@ class SettingsView:
             messagebox.showerror("無法還原預設", str(exc), parent=self.root)
             return
 
+        self._clear_field_errors()
         self.settings = normalize_gui_settings(self.default_settings)
         self.targets = normalize_target_sets(self.settings)
         self.watermark_settings = normalize_watermark_settings(self.settings)
@@ -365,9 +419,7 @@ class SettingsView:
             )
             self.watermark_margin_vars[target_mode].set(str(int(wm["margin"])))
 
-        font_path = Path(str(settings["font_path"]))
-        if not font_path.is_absolute():
-            font_path = self.resource_dir / font_path
+        font_path = resolve_font_path(settings["font_path"], self.resource_dir)
         self.font_path_var.set(str(font_path))
         self.font_color_var.set(str(settings["font_color"]))
         self.top_font_size_var.set(str(settings["top_font_size"]))
@@ -403,3 +455,5 @@ class SettingsView:
     def save_settings_for_upgrade(self):
         settings = self._collect_settings()
         self._save_config(settings)
+        self.settings = deepcopy(settings)
+        self.watermark_settings = normalize_watermark_settings(self.settings)

@@ -65,7 +65,7 @@ GUI 共用同一份待處理影片清單，直接讀取原始檔。來源與輸�
 | 進階設定 | 工具路徑、平行工作數、跳過既有輸出與 FFmpeg 除錯日誌；桌面版的工具路徑固定使用隨附檔案 |
 | 關於／更新 | 查看版本、開啟設定檔與 Release 頁面、檢查更新 |
 
-目前 GUI 未提供影片預覽或轉碼中的停止按鈕；處理期間關閉視窗會提示等待完成。
+視窗底部提供「還原預設」「儲存設定」「開始處理」「停止處理」與「預覽」；掃描、檢查或轉碼期間關閉視窗可選擇「停止後關閉」，已完成的正式輸出會保留。
 
 ## 輸出比例、解析度與檔案
 
@@ -165,10 +165,11 @@ Windows 使用 Ctrl、macOS 使用 Command 搭配 O／S／Enter／P，分別加�
 python -m auto_reframe_core --help
 python -m auto_reframe_core --version
 python -m auto_reframe_core reframe --input-dir ./videos --output-dir ./exports
+python -m auto_reframe_core reframe --input-dir ./videos --output-dir ./exports --output-subfolder "活動名稱"
 python -m auto_reframe_core compress --input-dir ./videos --output-dir ./exports
 ```
 
-CLI 掃描輸入資料夾當層；省略路徑時使用目前目錄下的 `input/` 與 `output/`。CLI 使用 `ReframeConfig`／`CompressConfig` 的預設值，與 GUI 儲存的設定分開；目前命令列提供模式與輸入／輸出路徑選項，進一步自訂目標請使用 GUI 或 Python API。CLI 有互動確認／結束提示，批次整合可直接呼叫 API。
+CLI 掃描輸入資料夾當層；省略路徑時使用目前目錄下的 `input/` 與 `output/`。CLI 使用 `ReframeConfig`／`CompressConfig` 的預設值，與 GUI 儲存的設定分開；目前命令列提供模式、輸入／輸出路徑與選填 `--output-subfolder` 選項，進一步自訂目標請使用 GUI 或 Python API。CLI 有互動確認／結束提示，批次整合可直接呼叫 API。
 
 例如，自訂 Reframe 的中央影片比例、解析度與文字：
 
@@ -201,7 +202,7 @@ config = CompressConfig(
 success_count, failed_files = VideoCompressor(config).run()
 ```
 
-兩者都可設定 `skip_existing`、`max_workers`、`debug` 與 `watermark_*`。Reframe 另有 `final_ratio` 與文字樣式設定；完整欄位見 [`reframe.py`](auto_reframe_core/reframe.py) 與 [`compress.py`](auto_reframe_core/compress.py)。
+Python API 的 `run()` 維持 `(success_count, failed_files)` 回傳格式；需要區分完成、略過、失敗與取消時，可使用 `run_result()` 取得 `BatchResult`。兩者都可設定 `output_subfolder`、`skip_existing`、`max_workers`、`debug` 與 `watermark_*`。Reframe 另有 `final_ratio` 與文字樣式設定；完整欄位見 [`reframe.py`](auto_reframe_core/reframe.py) 與 [`compress.py`](auto_reframe_core/compress.py)。
 
 ## 硬體加速與批次處理
 
@@ -221,7 +222,7 @@ success_count, failed_files = VideoCompressor(config).run()
 | 解壓縮的原始碼 Release ZIP | 可下載原始碼更新，驗證 GitHub SHA-256 digest 與逐檔 manifest，再備份、交易式安裝並重新啟動；失敗時回滾 |
 | Git checkout | 停用自動安裝，請以 Git 更新 |
 
-原始碼更新保留使用者資料，舊程式備份留在 `.update-backups/`。`.release-manifest.json` 用於核對 managed files；缺少可信 manifest 或偵測到本機修改時，會拒絕自動安裝。處理影片期間無法安裝更新。桌面版的瀏覽器下載由使用者自行完成安裝檔驗證與安裝。
+原始碼更新保留使用者資料；安裝過程會建立暫時回滾備份，失敗時自動還原，成功後即清理暫存備份（`.update-backups/` 亦列入受保護路徑不被覆寫）。`.release-manifest.json` 用於核對 managed files；缺少可信 manifest 或偵測到本機修改時，會拒絕自動安裝。處理影片期間無法安裝更新。桌面版的瀏覽器下載由使用者自行完成安裝檔驗證與安裝。
 
 ## 開發、驗證與發布
 
@@ -250,7 +251,7 @@ git diff --check
 
 一般 CI 與桌面建置統一 Python 3.12；GUI 明確要求 Tcl/Tk 8.x 與 tkinterdnd2 0.4.3（隨附 TkDND 2.9.3／2.9.4）。Linux 無顯示環境時可使用 Xvfb。GUI gate 會因環境缺漏失敗，不以整批跳過算成功，並保存 Python／Tk／TkDND／FFmpeg／OS／CPU 證據。FFmpeg／FFprobe 可用時執行合成媒體整合測試；frozen smoke 另外操作完整 GUI、拖曳、設定、兩種模式及兩種 codec。原生安裝、DPI、GPU 與播放器體驗依[桌面驗收矩陣](https://github.com/minhung1126/auto-reframe-videos/blob/main/docs/DESKTOP_DISTRIBUTION.md)另行確認。
 
-CLI 也可使用 `--output-subfolder "活動名稱"`。Python API 的 `run()` 維持 `(success_count, failed_files)`；需要區分略過與取消時使用 `run_result()` 取得 `BatchResult`。
+詳細 CLI 參數與 Python API（含 `--output-subfolder`、`run()` 與 `run_result()`）見上方「CLI 與 Python API」一節。
 
 原始碼 Release 封裝與 staging 驗證：
 
