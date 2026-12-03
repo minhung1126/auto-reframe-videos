@@ -73,3 +73,59 @@ class RuntimePathsTests(unittest.TestCase):
             self.assertEqual(report["ffprobe"], "unavailable")
             with self.assertRaisesRegex(RuntimeError, "FFmpeg"):
                 runtime_report(require_gui=False, require_ffmpeg=True)
+
+    def test_missing_tkinter_cold_import_does_not_fail_until_gui_requested(self):
+        import subprocess
+        import sys
+
+        script = (
+            "import sys\n"
+            "for name in ('tkinter', 'tkinter.ttk', 'tkinter.messagebox', 'tkinter.filedialog', 'tkinter.scrolledtext', 'tkinter.font'):\n"
+            "    sys.modules[name] = None\n"
+            "from auto_reframe_core import (\n"
+            "    gui, gui_style, gui_dialogs, gui_files_view, gui_modes_view,\n"
+            "    gui_settings_view, gui_activity_view, gui_job_view, gui_results_view,\n"
+            "    gui_preview_view, gui_update_view,\n"
+            ")\n"
+            "try:\n"
+            "    gui_style.require_tkinter()\n"
+            "except SystemExit:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('expected SystemExit from require_tkinter')\n"
+            "try:\n"
+            "    gui_style.create_gui_root()\n"
+            "except ImportError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('expected ImportError from create_gui_root')\n"
+        )
+        subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1], check=True)
+
+    def test_runtime_report_handles_corrupt_build_info_and_tool_path_error_and_empty_env(self):
+        from auto_reframe_core.runtime_report import runtime_report
+        from importlib.metadata import PackageNotFoundError
+
+        home = Path('/users/test')
+        self.assertEqual(
+            user_data_root('win32', home, {'LOCALAPPDATA': ''}),
+            home / 'AppData/Local/Auto Reframe Videos',
+        )
+        self.assertEqual(
+            user_data_root('linux', home, {'XDG_CONFIG_HOME': ''}),
+            home / '.config/Auto Reframe Videos',
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "build-info.json").write_text("{corrupt", encoding="utf-8")
+            with (
+                patch("auto_reframe_core.runtime_report.resource_root", return_value=root),
+                patch("auto_reframe_core.runtime_report.is_frozen", return_value=False),
+                patch("auto_reframe_core.runtime_report.version", side_effect=PackageNotFoundError("tkinterdnd2")),
+                patch("auto_reframe_core.runtime_report.tool_path", side_effect=ConfigStoreError("missing")),
+            ):
+                report = runtime_report(require_gui=False, require_ffmpeg=False)
+            self.assertEqual(report["ffmpeg"], "unavailable")
+            self.assertEqual(report["ffprobe"], "unavailable")
+            self.assertNotIn("commit", report)

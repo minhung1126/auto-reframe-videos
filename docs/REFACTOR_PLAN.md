@@ -1,6 +1,6 @@
 # 穩定性、使用者體驗與跨平台重構計劃
 
-狀態：第一階段（PR 1–6）初始實作於 `v3.0.14`（`948e68e`～`ea9bbae`），並於 `v3.0.15`（`12f9936`）補齊可捲動確認／衝突對話框；經 `v3.0.15` 全面 Code Review（2026-12-02），已核定**第二階段收斂計劃（第 9 節，PR 7–9）**以修正事件佇列、更新器錯誤通報、檔案系統邊界、GUI／預覽同步與 CI／封裝細節。實機驗收仍依第 5、8 節列管為 `Pending`，舊設定遷移模組排定於 `v3.0.19` 移除。原第一階段提案檢查基準：`76538ab`（2026-11-09）。
+狀態：第一階段（PR 1–6）初始實作於 `v3.0.14`（`948e68e`～`ea9bbae`），並於 `v3.0.15`（`12f9936`）補齊可捲動確認／衝突對話框；經 `v3.0.15` 全面 Code Review（2026-12-02），**第二階段收斂計劃（第 9 節，PR 7–9 與後續清理修正）**已實作完成並合入 `main`（維持 `v3.0.15` 版號）。實機驗收仍依第 5、8 節列管為 `Pending`，舊設定遷移模組排定於 `v3.0.19` 移除。原第一階段提案檢查基準：`76538ab`（2026-11-09）。
 
 建議保留 Python、FFmpeg、Tkinter 與現有處理核心，採逐步抽離的方式重構。
 第一個交付重點是「可以安全停止、清楚知道處理結果、不同平台行為可驗證」，
@@ -197,35 +197,35 @@ H.265 相容性依 OS／解碼器實測記錄，不承諾所有 Windows 環境�
 
 | 階段 | 已實作項目 | 可重現驗證與證據（含待收斂備註） |
 | --- | --- | --- |
-| PR 1 | CI／Release／desktop 共用 Python 3.12；強制 Tk 8.x／TkDND GUI gate；記錄完整 runtime | `scripts.check_runtime`、CI runtime artifacts、原有行為守衛及合成媒體測試；注意 CI `test` job 尚未明確保證安裝 FFmpeg，且無 `tkinter` 環境匯入 GUI 相關模組仍會 `SystemExit`（見 PR 8／PR 9） |
+| PR 1 | CI／Release／desktop 共用 Python 3.12；強制 Tk 8.x／TkDND／FFmpeg gate；記錄完整 runtime | `scripts.check_runtime --require-gui --require-ffmpeg`、CI runtime artifacts、原有行為守衛及合成媒體測試；缺 `tkinter` 環境匯入 GUI 模組不再 `SystemExit`（已於 PR 8／PR 9 收斂） |
 | PR 2 | `job_models`、`JobController`、`TaskContext`、`BatchService`；停止及停止後關閉；掃描／探測／回退／轉碼／提交取消 | `test_job_services`、`test_cancellation`、`test_processing_lifecycle`、實際 GUI 停止按鈕測試 |
-| PR 2 | `ProcessRunner` 共用 registry／terminate／kill／reap；FFmpeg stdout 使用 `-progress`，stderr 獨立排空；提交與停滯狀態 | 真實子程序取消／逾時、大量 stderr、結構化進度、停滯但不誤殺測試；停滯恢復後事件種類與除錯日誌覆寫修正見 PR 7 |
+| PR 2 | `ProcessRunner` 共用 registry／terminate／kill／reap；FFmpeg stdout 使用 `-progress`，stderr 獨立排空；提交與停滯／恢復狀態 | 真實子程序取消／逾時、大量 stderr、結構化進度、停滯但不誤殺測試；停滯恢復事件與獨立除錯日誌已於 PR 7 修正 |
 | PR 2 | 具名不可變 `OutputTarget`；每影片及每目標結果；`run_result()` 與舊 `run()` 薄包裝 | 真實轉碼後再略過、取消排隊任務保留既有成功、graph 及 API 守衛 |
-| PR 3 | 實際輸出集合跨程序鎖，固定順序取得，涵蓋 tmp 清理到提交；OS 自動釋放 | 獨立子程序競爭、崩潰釋放、另一工作 tmp 不被刪除測試；鎖檔移至 `user_data_root() / "locks/"` 與延後建子目錄見 PR 7 |
-| PR 3 | 唯一設定暫存檔／fsync／replace，鎖內 revision 比對，問題設定保留原檔後復原 | 兩個獨立程序同時儲存只有一個成功；損壞、未知版本、磁碟滿及復原測試；BOM／`OutputBusyError` 包裝見 PR 7 |
+| PR 3 | 實際輸出集合跨程序鎖，固定順序取得，涵蓋 tmp 清理到提交；OS 自動釋放 | 獨立子程序競爭、崩潰釋放、另一工作 tmp 不被刪除測試；鎖檔已移至 `user_data_root() / "locks/"` 且延後建子目錄（PR 7） |
+| PR 3 | 唯一設定暫存檔／fsync／replace，鎖內 revision 比對，問題設定保留原檔後復原 | 兩個獨立程序同時儲存只有一個成功；損壞、未知版本、磁碟滿及復原測試；BOM／`OutputBusyError` 包裝已於 PR 7 補齊 |
 | PR 3 | 明確錯誤種類、Windows sharing violation 有限重試、來源改變檢查、磁碟／備份容量估算 | 既有多檔回滾及失敗注入測試；取消中的備份可中止 |
-| PR 3 | 輸出交易 journal；中斷殘留需先檢查，保留可復原備份 | `.arv-transaction-*.json`，不宣稱突然斷電時具有多檔原子性；跨子資料夾 journal 涵蓋範圍強化見 PR 7 |
-| PR 4 | 拆成 files／modes／settings／activity／update／job／results／preview views，入口僅組裝 | 原有完整 GUI 設定、清單、主執行緒邊界測試保留；`last_result`／全失敗文案／預覽同步細節修正見 PR 8 |
-| PR 4 | job ID 過濾、完成事件只套用一次、128 筆／8 ms drain、進度合併、有界佇列 | 1,000 工作及連續事件壓力測試，terminal 無遺失；實際仍有 `control` 優先於 `progress` 導致結尾 `log` 被截斷、`update_progress` 未合併及 >680 支影片背壓缺口，見 PR 7 |
-| PR 4 | 不再全域 redirect stdout／stderr；結構化事件與輪替本機日誌；資料最少化診斷匯出 | `diagnostic_report` 不含完整路徑、檔名、文字或原始 stderr；`local_logger()` 鎖保護、寫入 `jobs.log` 遮罩與凍版 `application.log` 輪替補齊見 PR 9 |
+| PR 3 | 輸出交易 journal；中斷殘留需先檢查，保留可復原備份 | `.arv-transaction-*.json`，不宣稱突然斷電時具有多檔原子性；跨子資料夾 journal 涵蓋範圍已於 PR 7 強化 |
+| PR 4 | 拆成 files／modes／settings／activity／update／job／results／preview views，入口僅組裝 | 原有完整 GUI 設定、清單、主執行緒邊界測試保留；`last_result`／全失敗文案／預覽同步已於 PR 8 收斂 |
+| PR 4 | job ID 過濾、完成事件只套用一次、128 筆／8 ms drain、進度合併、時序 `EventBuffer` | 1,000 工作及連續事件壓力測試，terminal 與結尾 `log` 無遺失；時序與非阻塞取消已於 PR 7 重構修正 |
+| PR 4 | 不再全域 redirect stdout／stderr；結構化事件與輪替本機日誌；資料最少化診斷匯出 | `diagnostic_report` 不含完整路徑、檔名、文字或原始 stderr；`local_logger()` 鎖保護、`jobs.log` 遮罩與凍版 `application.log` 輪替已於 PR 9 補齊 |
 | PR 5 | profile 集中平台決策、保守大小寫／Unicode 身分、共用樣式、可伸縮欄位、Windows DPI awareness | 既有跨平台路徑守衛；中文、空白、單引號合成案例；原生檔案系統及 DPI 待實機確認 |
-| PR 5 | 區域滑鼠／觸控板捲動、Ctrl／Command 快捷鍵、Tab／Escape；TkDND 可見降級 | GUI 操作及正式成品 TkDND 強制 gate；`ScrollableTab` 滾輪邊界與移除主視窗裸 `Escape` 停工修正見 PR 8；IME／Retina／跨螢幕待實機確認 |
+| PR 5 | 區域滑鼠／觸控板捲動、Ctrl／Command 快捷鍵、Tab／Escape；TkDND 可見降級 | GUI 操作及正式成品 TkDND 強制 gate；`ScrollableTab` 滾輪邊界與移除主視窗裸 `Escape` 停工已於 PR 8 修正；IME／Retina／跨螢幕待實機確認 |
 | PR 6 | 實際尺寸／codec／目的地／既有檔案動作／HDR 限制確認；錯誤就地保留輸入 | 既有確認與設定驗證測試；完整 GUI smoke |
 | PR 6 | 結果動作、查看原因、選定失敗來源重試，重新 preflight，不自動重跑取消項目 | 失敗來源選取／新快照測試，已產生輸出數獨立保留 |
-| PR 6 | 非同步可取消單幀預覽，選時間及目標，共用正式 graph，350 ms 合併設定變更 | 合成預覽尺寸與正式規劃一致，最新請求取消舊請求；目標選單同步與不產生空白 `*_text.txt` 見 PR 8 |
+| PR 6 | 非同步可取消單幀預覽，選時間及目標，共用正式 graph，350 ms 合併設定變更 | 合成預覽尺寸與正式規劃一致，最新請求取消舊請求；目標選單同步與不產生空白 `*_text.txt` 已於 PR 8 修正 |
 | PR 6 | 實際 encoder／回退原因；保留 worker 上限、hvc1／AAC／faststart，提示 HDR／10-bit | 真實 H.264／H.265 frozen smoke、既有 graph 守衛、faststart 及 8-bit 檢查 |
 | 額外需求 | `output_subfolder` GUI／CLI／Python API 及持久化，套用兩種模式／兩種輸出位置 | 名稱／路徑拒絕、快照變更、中文 GUI 及來源保護測試 |
-| 額外需求 | v3.0.14～v3.0.18 自動遷移；v3.0.19 起停用，屆時移除模組及呼叫點 | 五版本邊界、原檔刪除失敗回滾、新設定優先、文字／字型／選定 PNG 保留測試；唯讀舊目錄／CP950／PNG 回滾強化見 PR 7，v3.0.19 移除列管見第 9 節 |
+| 額外需求 | v3.0.14～v3.0.18 自動遷移；v3.0.19 起停用，屆時移除模組及呼叫點 | 五版本邊界、原檔刪除失敗回滾、新設定優先、文字／字型／選定 PNG 保留測試；唯讀舊目錄／CP950／PNG 回滾強化已於 PR 7 完成，v3.0.19 移除列管見第 9 節 |
 | `ea9bbae` | macOS `hdiutil` 產生 `.dmg` 遇暫時性 `Resource busy` 時有限重試（最多 4 次） | `tests/test_desktop_build.py` 重試／失敗案例測試 |
 | v3.0.15（`12f9936`） | `_ScrollableDialog` 限制確認與輸出衝突視窗尺寸並將操作按鈕固定於捲動區外 | `tests/test_gui_confirmation.py` 長路徑、800×600 小螢幕、放大字級、預設按鈕與取消測試 |
 
-第一階段實作當下於開發機（Linux x86_64、Python 3.13.5、Tcl/Tk 8.6.16、TkDND 2.9.4、FFmpeg 7.1.5）執行了當時的 207 項單元／整合測試、完整 GUI 及清空 PATH 的 frozen smoke；`v3.0.15` 發布後測試庫共含 211 項 `test_*` 方法（本機無 `tkinter`／FFmpeg 的精簡檢查環境仍須透過含 Tk 8.x 與 FFmpeg 的 CI／測試環境取得完整證據）。
+第一階段實作當下於開發機（Linux x86_64、Python 3.13.5、Tcl/Tk 8.6.16、TkDND 2.9.4、FFmpeg 7.1.5）執行了當時的 207 項單元／整合測試、完整 GUI 及清空 PATH 的 frozen smoke；`v3.0.15` 發布後測試庫共含 211 項 `test_*` 方法，第二階段收斂與後續清理完成後測試庫共含 253 項 `test_*` 方法（本機無 `tkinter`／FFmpeg 的精簡檢查環境仍須透過含 Tk 8.x 與 FFmpeg 的 CI／測試環境取得完整證據）。
 
 Windows 11／10 22H2 實機安裝、兩種安裝範圍、升級／解除安裝保留資料、Windows app 與 installer 的四種 DPI、macOS 兩架構與最低 OS、IME／觸控板／外接螢幕、UNC／長路徑／外接碟及真實 GPU／VFR／長片／系統播放器矩陣仍須實機證據。在取得相應設備驗證前，維持 [DESKTOP_DISTRIBUTION.md](DESKTOP_DISTRIBUTION.md) 的 `Pending` 狀態。
 
 ## 9. 第二階段收斂計劃（v3.0.15 Code Review 改善項目與 v3.0.19 退場排程）
 
-2026-12-02 對 `v3.0.15`（`12f9936`）進行逐檔程式碼審查，發現更新器錯誤回報、事件佇列保序、檔案系統去重、設定遷移復原、GUI／預覽同步與 CI／封裝防禦細節等缺口。以下採 PR 7–9 分階段收斂（皆不主動調整版號或觸發 release）：
+2026-12-02 對 `v3.0.15`（`12f9936`）進行逐檔程式碼審查，發現更新器錯誤回報、事件佇列保序、檔案系統去重、設定遷移復原、GUI／預覽同步與 CI／封裝防禦細節等缺口。以下 PR 7–9 及合併後之清理／Windows 封裝相容性修正（維持 `v3.0.15` 版號、不主動觸發 release）均已實作完成並交由三平台 CI 與桌面建置驗證；實機硬體驗收仍依 [DESKTOP_DISTRIBUTION.md](DESKTOP_DISTRIBUTION.md) 列管，舊設定遷移模組排定於 `v3.0.19` 移除：
 
 ### PR 7 — 核心事件佇列、檔案系統、輸出鎖與更新器關鍵修復（P0）
 

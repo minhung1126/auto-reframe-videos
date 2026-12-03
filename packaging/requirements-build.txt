@@ -1,5 +1,5 @@
 PyInstaller==6.16.0
 certifi==2025.10.5
 cmake==3.31.6
-pefile==2024.8.26
+pefile==2023.2.7
 tkinterdnd2==0.4.3

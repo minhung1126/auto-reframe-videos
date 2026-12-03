@@ -139,6 +139,8 @@ class ScrollableTab(ttk.Frame if ttk is not None else object):
         self.canvas.itemconfigure(self._content_window, width=event.width)
 
     def _wheel(self, event):
+        if hasattr(self, "winfo_ismapped") and not self.winfo_ismapped():
+            return None
         widget = event.widget
         if isinstance(widget, str):
             try:

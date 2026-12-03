@@ -803,6 +803,9 @@ class InstallerTests(unittest.TestCase):
 
     def test_apply_update_pairs_case_and_unicode_renames_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as directory:
+            probe_lower = Path(directory) / "case_probe"
+            probe_lower.write_bytes(b"1")
+            case_sensitive = not (Path(directory) / "CASE_PROBE").exists()
             root = Path(directory).resolve() / "app"
             staged = Path(directory).resolve() / "staged"
             root.mkdir()
@@ -823,6 +826,8 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((root / "module_a.py").read_bytes(), b"new a")
             self.assertEqual((root / "Caf\u00e9.py").read_bytes(), b"new cafe")
             self.assertEqual((root / "auto_reframe_core/__main__.py").read_bytes(), b"new entry")
+            if case_sensitive:
+                self.assertFalse((root / "Module_A.py").exists())
 
             # Now test rollback when manifest commit fails after a case rename.
             staged2 = Path(directory).resolve() / "staged2"
@@ -848,6 +853,8 @@ class InstallerTests(unittest.TestCase):
                     update_installer.apply_update(root, staged2, staged2 / MANIFEST_NAME, "2.5.0")
             self.assertEqual((root / "module_a.py").read_bytes(), b"new a")
             self.assertEqual((root / "auto_reframe_core/__main__.py").read_bytes(), b"new entry")
+            if case_sensitive:
+                self.assertFalse((root / "MODULE_A.py").exists())
 
     def test_copy_into_place_unlinks_symlink_tmp_and_retries_sharing_violation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -895,6 +902,101 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(UpdateError, "本機修改"):
                     prepare_update(info, root)
                 download.assert_not_called()
+
+    def test_update_installer_main_handles_malformed_restart_command(self):
+        import sys
+
+        for bad_command in ([123], [""]):
+            with self.subTest(bad_command=bad_command):
+                work_dir = Path(tempfile.mkdtemp(prefix="auto-reframe-update-"))
+                try:
+                    err_log = work_dir.parent / f"err-{os.getpid()}-{id(bad_command)}.log"
+                    plan_path = work_dir / "install-plan.json"
+                    plan_path.write_text(
+                        json.dumps(
+                            {
+                                "format_version": 1,
+                                "install_root": str(work_dir),
+                                "staged_root": str(work_dir / "staged"),
+                                "manifest_path": str(work_dir / MANIFEST_NAME),
+                                "version": "2.4.0",
+                                "restart_command": bad_command,
+                                "error_log_path": str(err_log),
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with (
+                        patch.object(sys, "argv", ["update_installer.py", "--plan", str(plan_path)]),
+                        patch("auto_reframe_core.update_installer._restart") as restart,
+                    ):
+                        exit_code = update_installer.main()
+                    self.assertEqual(exit_code, 1)
+                    restart.assert_not_called()
+                    self.assertTrue(err_log.is_file())
+                    self.assertIn("Invalid restart command", err_log.read_text(encoding="utf-8"))
+                    self.assertFalse(work_dir.exists())
+                finally:
+                    shutil.rmtree(work_dir, ignore_errors=True)
+                    err_log.unlink(missing_ok=True)
+
+    def test_apply_update_rollback_continues_after_install_error_and_launch_wraps_oserror(self):
+        from auto_reframe_core.updater import StagedUpdate, launch_installer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "app"
+            staged = Path(directory).resolve() / "staged"
+            root.mkdir()
+            staged.mkdir()
+            write_installed_manifest(
+                root,
+                "2.3.0",
+                [
+                    ("auto_reframe_core/__main__.py", b"old-entry", 0o644),
+                    ("b.py", b"old-b", 0o644),
+                    ("c.py", b"old-c", 0o644),
+                ],
+            )
+            write_installed_manifest(
+                staged,
+                "2.4.0",
+                [
+                    ("auto_reframe_core/__main__.py", b"new-entry", 0o644),
+                    ("b.py", b"new-b", 0o644),
+                    ("c.py", b"new-c", 0o644),
+                ],
+            )
+
+            real_copy = update_installer._copy_into_place
+
+            def fail_manifest_and_one_rollback(source, target, mode):
+                if target == root / MANIFEST_NAME:
+                    raise OSError("manifest write failed")
+                if source.suffix == ".bak" and target == root / "c.py":
+                    raise update_installer.InstallError("single file rollback blocked")
+                return real_copy(source, target, mode)
+
+            with patch(
+                "auto_reframe_core.update_installer._copy_into_place",
+                side_effect=fail_manifest_and_one_rollback,
+            ):
+                with self.assertRaisesRegex(OSError, "manifest write failed"):
+                    update_installer.apply_update(root, staged, staged / MANIFEST_NAME, "2.4.0")
+
+            self.assertEqual((root / "auto_reframe_core/__main__.py").read_bytes(), b"old-entry")
+            self.assertEqual((root / "b.py").read_bytes(), b"old-b")
+            self.assertEqual((root / "c.py").read_bytes(), b"new-c")
+
+            staged_obj = StagedUpdate(
+                info=make_info(b"zip"),
+                work_dir=Path(directory) / "work",
+                staged_root=staged,
+                manifest_path=staged / MANIFEST_NAME,
+            )
+            staged_obj.work_dir.mkdir()
+            with patch("auto_reframe_core.updater.shutil.copy2", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(UpdateError, "無法準備更新安裝程式"):
+                    launch_installer(staged_obj, root, ["python", "-m", "auto_reframe_core"])
 
 
 if __name__ == "__main__":

@@ -168,6 +168,79 @@ class GUISettingsTests(unittest.TestCase):
         self.assertEqual(merged["targets"]["reframe"], self.defaults["targets"]["reframe"])
         self.assertEqual(merged["targets"]["compress"], [{"resolution": "720p", "vcodec": "h264"}])
 
+    def test_collect_settings_saves_relative_font_path_with_symlinked_resource_dir_and_home_expansion(self):
+        import os
+        from types import SimpleNamespace
+        from auto_reframe_core.gui import AutoReframeGUI
+
+        class Var:
+            def __init__(self, value):
+                self._value = value
+
+            def get(self):
+                return self._value
+
+        class TextStub:
+            def get(self, *_args):
+                return ""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            expanded = resolve_font_path("~/fonts/user.ttf", root)
+            self.assertEqual(expanded, Path("~/fonts/user.ttf").expanduser())
+
+            real_resource = root / "real-app"
+            (real_resource / "fonts").mkdir(parents=True)
+            custom_font = real_resource / "fonts" / "custom.ttf"
+            custom_font.write_bytes(b"font")
+            (real_resource / "fonts" / "NotoSerifTC.ttf").write_bytes(b"default")
+            other_cwd = root / "cwd"
+            other_cwd.mkdir()
+
+            symlink_resource = root / "linked-app"
+            try:
+                symlink_resource.symlink_to(real_resource, target_is_directory=True)
+            except OSError:
+                symlink_resource = real_resource
+
+            app = AutoReframeGUI.__new__(AutoReframeGUI)
+            app.resource_dir = symlink_resource
+            app.settings = deepcopy(self.defaults)
+            app.targets = normalize_target_sets(self.defaults)
+            app._mode_key = lambda: "reframe"
+            app.output_mode_var = Var("source")
+            app.output_folder_var = Var("")
+            app.output_subfolder_var = Var("")
+            app.recursive_var = Var(False)
+            app.top_text = TextStub()
+            app.bottom_text = TextStub()
+            app.font_path_var = Var(str(custom_font))
+            app.font_color_var = Var("white")
+            app.top_font_size_var = Var("48")
+            app.bottom_font_size_var = Var("24")
+            app.text_margin_var = Var("20")
+            app.top_spacing_var = Var("1.08")
+            app.bottom_spacing_var = Var("1.2")
+            app.ffmpeg_var = Var("ffmpeg")
+            app.ffprobe_var = Var("ffprobe")
+            app.workers_var = Var("0")
+            app.skip_existing_var = Var(True)
+            app.debug_var = Var(False)
+            app.watermark_enabled_vars = {"reframe": Var(False), "compress": Var(False)}
+            app.watermark_file_vars = {"reframe": Var(""), "compress": Var("")}
+            app.watermark_position_vars = {"reframe": Var("bottom-center"), "compress": Var("bottom-center")}
+            app.watermark_width_ratio_vars = {"reframe": Var("0.15"), "compress": Var("0.1")}
+            app.watermark_opacity_vars = {"reframe": Var("0.8"), "compress": Var("0.8")}
+            app.watermark_margin_vars = {"reframe": Var("3"), "compress": Var("3")}
+
+            previous = Path.cwd()
+            try:
+                os.chdir(other_cwd)
+                collected = app._collect_settings(portable_paths=True)
+            finally:
+                os.chdir(previous)
+            self.assertEqual(collected["font_path"], "fonts/custom.ttf")
+
 
 if __name__ == "__main__":
     unittest.main()

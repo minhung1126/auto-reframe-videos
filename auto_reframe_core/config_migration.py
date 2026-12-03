@@ -37,13 +37,21 @@ def migrate_config(destination, candidates, defaults, validator, *, version=None
         return None
     for candidate in candidates:
         source = Path(candidate)
-        if source.resolve() == destination.resolve() or not source.exists():
-            continue
-        if source.is_symlink() or not source.is_file():
+        try:
+            if source.resolve() == destination.resolve() or not source.exists():
+                continue
+            if source.is_symlink() or not source.is_file():
+                raise ConfigMigrationError(
+                    f"舊設定檔不是一般檔案，已保留原檔：{source}",
+                    source_path=source,
+                )
+        except ConfigMigrationError:
+            raise
+        except OSError as exc:
             raise ConfigMigrationError(
-                f"舊設定檔不是一般檔案，已保留原檔：{source}",
+                f"無法讀取舊設定檔，已保留原檔：{source} ({exc})",
                 source_path=source,
-            )
+            ) from exc
         created_watermarks = []
         destination_written = False
         revision = None

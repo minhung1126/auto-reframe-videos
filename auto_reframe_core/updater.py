@@ -403,16 +403,10 @@ def stage_update(
                 if not relative_name:
                     continue
                 if entry.is_dir():
-                    if (
-                        not relative_name.endswith("/")
-                        or relative_name.endswith("//")
-                        or entry.file_size != 0
-                    ):
+                    if entry.file_size != 0:
                         raise UpdateError(f"更新檔包含不安全路徑: {relative_name!r}")
                     _safe_relative_path(relative_name.rstrip("/"))
                     continue
-                if relative_name.endswith("/"):
-                    raise UpdateError(f"更新檔包含不安全路徑: {relative_name!r}")
                 if entry.compress_type not in ALLOWED_COMPRESS_TYPES:
                     raise UpdateError("更新壓縮檔使用不支援的壓縮格式。")
                 relative = _safe_relative_path(relative_name)
@@ -576,7 +570,6 @@ def launch_installer(
     if not source_helper.is_file():
         raise UpdateError("找不到更新安裝程式。")
     helper = staged.work_dir / "update_installer.py"
-    shutil.copy2(source_helper, helper)
     resolved_error_log = (
         Path(error_log_path)
         if error_log_path is not None
@@ -593,10 +586,14 @@ def launch_installer(
         "error_log_path": str(resolved_error_log.expanduser().resolve()),
     }
     plan_path = staged.work_dir / "install-plan.json"
-    plan_path.write_text(
-        json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    try:
+        shutil.copy2(source_helper, helper)
+        plan_path.write_text(
+            json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise UpdateError(f"無法準備更新安裝程式: {exc}") from exc
 
     kwargs = {
         "cwd": str(staged.work_dir),

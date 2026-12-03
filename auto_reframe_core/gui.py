@@ -1,21 +1,15 @@
 # -*- coding: utf-8 -*-
 """Cross-platform Tk desktop interface for reframe and compress jobs."""
 
-import io
-import os
-import queue
 import sys
 import threading
-import time
-import webbrowser
-from copy import deepcopy
 from pathlib import Path
 
 try:
     import tkinter as tk
-    from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
+    from tkinter import messagebox, ttk
 except ImportError:  # pragma: no cover - depends on the Python distribution
-    tk = filedialog = tkfont = messagebox = scrolledtext = ttk = None
+    tk = messagebox = ttk = None
 
 from auto_reframe_core.compress import CompressConfig, VideoCompressor
 from auto_reframe_core.reframe import ReframeConfig, VideoReframer
@@ -191,7 +185,10 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
                 f"{error}\n\n是：保留問題檔案後使用預設。否：開啟原檔查看。取消：結束程式。",
                 parent=self.root)
             if choice is False:
-                open_directory(self.config_path)
+                try:
+                    open_directory(self.config_path)
+                except OSError:
+                    pass
                 raise StartupAborted(str(error)) from error
             if choice is not True:
                 raise StartupAborted(str(error)) from error

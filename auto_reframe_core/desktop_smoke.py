@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import zlib
 
+from auto_reframe_core.job_models import TaskContext
 from auto_reframe_core.runtime_paths import resource_root, tool_path
 from auto_reframe_core.platform_profile import hidden_subprocess_kwargs
 
@@ -68,6 +69,9 @@ def run_desktop_smoke(report, *, verify_tk=True):
                      {'resolution': 'source', 'vcodec': 'h265'}]))
         for processor in (reframe, compress):
             progress('Transcode ' + type(processor).__name__)
+            processor.task_context = TaskContext(
+                'desktop-smoke', log_dir=workspace / 'logs'
+            )
             processor.h264_encoder, processor.h264_hwaccel = 'libx264', None
             processor.h265_encoder, processor.h265_hwaccel = 'libx265', None
             successes, failures = processor.run()

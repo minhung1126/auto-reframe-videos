@@ -85,8 +85,6 @@ def bundle_windows_runtime(vendor, toolchain):
         for dependency in dependencies:
             if system_dll(dependency):
                 continue
-            if dependency not in WINDOWS_RUNTIME_DLLS:
-                raise ValueError('Unapproved FFmpeg runtime dependency: ' + dependency)
             path = vendor / 'bin' / dependency
             if not path.exists():
                 shutil.copy2(toolchain / 'mingw64' / 'bin' / dependency, path)

@@ -69,15 +69,22 @@ An optional reviewed **self-contained** vendor ZIP can replace this input. Its r
 ```text
 bin/ffmpeg                 # Windows: ffmpeg.exe
 bin/ffprobe                # Windows: ffprobe.exe
-bin/libgcc_s_seh-1.dll      # Windows only, if actually imported; likewise libstdc++/winpthread
+bin/libgcc_s_seh-1.dll     # Windows only, if actually imported; likewise libstdc++/winpthread
 licenses/FFmpeg.txt
 licenses/x264.txt
 licenses/x265.txt
+licenses/freetype.txt
+licenses/harfbuzz.txt
+licenses/zlib.txt
+licenses/nvcodec.txt       # Windows only
+licenses/amf.txt           # Windows only
+licenses/vpl.txt           # Windows only
+licenses/mingw-runtime-0.txt # Windows only; one or more non-empty MinGW runtime licenses
 licenses/Python.txt
 licenses/Tcl.txt
 licenses/Tk.txt
 licenses/...               # All other linked component licenses and notices
-provenance.json
+provenance.json            # Includes windows_runtime.gcc_version when MinGW runtime DLLs are shipped
 ```
 
 macOS tools may link only `/usr/lib` and `/System/Library` dependencies. Windows tools must
@@ -249,9 +256,9 @@ in the Linux implementation environment; do not mark this gate passed from `.iss
 
 ## v3.0.14–v3.0.15 refactor qualification
 
-CI and desktop jobs select Python 3.12. `scripts.check_runtime --require-gui`
-requires Tcl/Tk 8.x and a real TkDND root and stores Python, Tk, TkDND,
-FFmpeg, OS, CPU and scaling evidence. A skipped GUI suite cannot satisfy this gate.
+CI and desktop jobs select Python 3.12. `scripts.check_runtime --require-gui --require-ffmpeg`
+requires Tcl/Tk 8.x, a real TkDND root, and working `ffmpeg`/`ffprobe`, storing Python, Tk, TkDND,
+FFmpeg, OS, CPU and scaling evidence. A skipped GUI or media suite cannot satisfy this gate.
 Frozen smoke now constructs `AutoReframeGUI` and operates the file list, native
 TkDND registration, custom output subfolder, both modes, save and restore,
 before exercising both codecs and watermarks with PATH cleared.
@@ -273,5 +280,6 @@ external/network disks; real GPU sessions, VFR/long media and native-player
 compatibility. Record version, commit, OS, CPU/GPU, Python/Tk, scaling and result
 when equipment becomes available. No hardware, minimum-OS or unsigned-install
 experience claim follows from the automated tests alone.
-Phase 2 convergence items from the `v3.0.15` code review are tracked in
-`docs/REFACTOR_PLAN.md` Section 9.
+Phase 2 convergence items (PR 7–9 and post-merge cleanup) in
+`docs/REFACTOR_PLAN.md` Section 9 have been implemented on `main` (staying on `v3.0.15`),
+while physical-device acceptance remains explicitly Pending above.

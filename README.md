@@ -151,7 +151,7 @@ v3.0.14～v3.0.18 共五個版本會自動尋找已知舊安裝位置的 `config
 
 「預覽」使用正式裁切、補邊、文字和浮水印 graph 非同步擷取單幀，可選時間與輸出目標序號；連續修改會合併預覽請求，也可停止。預覽縮小顯示，標示正式尺寸。HDR／10-bit 來源會在開始前提示：目前輸出為 8-bit，尚未提供保留 HDR 或色調映射。
 
-Windows 使用 Ctrl、macOS 使用 Command 搭配 O／S／Enter／P，分別加入影片、儲存、開始與預覽；Escape 可停止工作或關閉對話框。設定頁支援區域滑鼠滾輪／觸控板，文字編輯器保留自己的捲動。TkDND 無法載入時，會顯示提示並保留手動加入影片能力；正式封裝驗證仍要求拖曳元件成功。
+Windows 使用 Ctrl、macOS 使用 Command 搭配 O／S／Enter／P，分別加入影片、儲存、開始與預覽；Escape 可關閉對話框與預覽視窗，停止工作請按「停止處理」按鈕。設定頁支援區域滑鼠滾輪／觸控板，文字編輯器保留自己的捲動。TkDND 無法載入時，會顯示提示並保留手動加入影片能力；正式封裝驗證仍要求拖曳元件成功。
 
 磁碟容量依預期位元率、影片長度與可能需要的舊檔備份複製估算，實際大小可能不同。未完成的輸出交易會留下 `.arv-transaction-*.json`；下次涉及同組輸出時會要求先檢查紀錄及備份，不會盲目刪除。多檔回滾不保證突然斷電時的整組檔案系統原子性。
 
@@ -249,7 +249,7 @@ python -m unittest discover -s tests
 git diff --check
 ```
 
-一般 CI 與桌面建置統一 Python 3.12；GUI 明確要求 Tcl/Tk 8.x 與 tkinterdnd2 0.4.3（隨附 TkDND 2.9.3／2.9.4）。Linux 無顯示環境時可使用 Xvfb。GUI gate 會因環境缺漏失敗，不以整批跳過算成功，並保存 Python／Tk／TkDND／FFmpeg／OS／CPU 證據。FFmpeg／FFprobe 可用時執行合成媒體整合測試；frozen smoke 另外操作完整 GUI、拖曳、設定、兩種模式及兩種 codec。原生安裝、DPI、GPU 與播放器體驗依[桌面驗收矩陣](https://github.com/minhung1126/auto-reframe-videos/blob/main/docs/DESKTOP_DISTRIBUTION.md)另行確認。
+一般 CI 與桌面建置統一 Python 3.12；GUI 明確要求 Tcl/Tk 8.x 與 tkinterdnd2 0.4.3（隨附 TkDND 2.9.3／2.9.4）。Linux 無顯示環境時可使用 Xvfb。GUI 與媒體環境 gate（`--require-gui --require-ffmpeg`）在缺少 Tk、TkDND 或 FFmpeg／FFprobe 時會失敗，不以整批跳過算成功，並保存 Python／Tk／TkDND／FFmpeg／OS／CPU 證據。CI 在三平台安裝 FFmpeg／FFprobe 以執行合成媒體整合測試；frozen smoke 另外操作完整 GUI、拖曳、設定、兩種模式及兩種 codec。原生安裝、DPI、GPU 與播放器體驗依[桌面驗收矩陣](https://github.com/minhung1126/auto-reframe-videos/blob/main/docs/DESKTOP_DISTRIBUTION.md)另行確認。
 
 詳細 CLI 參數與 Python API（含 `--output-subfolder`、`run()` 與 `run_result()`）見上方「CLI 與 Python API」一節。
 

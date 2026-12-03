@@ -94,7 +94,7 @@ class EventBuffer:
         if kind == "video_progress":
             event_kind = getattr(payload, "kind", "")
             index = getattr(payload, "index", None)
-            if isinstance(index, int) and event_kind in {"queued", "progress", "stalled"}:
+            if isinstance(index, int) and event_kind in {"queued", "progress"}:
                 return ("coalesce", job_id, "video_progress", index)
         return None
 
@@ -109,6 +109,7 @@ class EventBuffer:
                     return
                 if key in self._items:
                     self._items[key] = item
+                    self._items.move_to_end(key)
                     return
                 self._items[key] = item
                 self._progress_count += 1

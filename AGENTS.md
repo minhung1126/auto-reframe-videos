@@ -202,7 +202,7 @@ auto_reframe_core/gui_options.py
   檢查所有實際輸出、寫入權限、跨來源碰撞與原始檔保護。不得靜默覆寫碰撞。
 - GUI／CLI／Python API 支援選填 `output_subfolder`，只能是單一有效資料夾名稱。輸出規劃快照、鎖及碰撞檢查必須包含該名稱。
 - 所有工作由 `JobController`／`TaskContext` 持有 job ID、取消與輸出所有權；內部不可再把取消物件動態掛到 queue。`PositionQueue` 僅供既有 callback API 相容。
-- 輸出鎖必須跨程序、按固定順序取得，涵蓋 tmp 清理到提交；第二階段（`docs/REFACTOR_PLAN.md` 第 9 節 PR 7）已核定將 `.arv-output-<sha256>.lock` 移至 `user_data_root() / "locks/"`，且 preflight 寫入權限檢查不於確認前建立輸出目標子資料夾。設定使用 `ConfigSession` 做內容版本檢查及唯一暫存檔原子寫入。
+- 輸出鎖必須跨程序、按固定順序取得，涵蓋 tmp 清理到提交；`.arv-output-<sha256>.lock` 置於 `user_data_root() / "locks/"`，且 preflight 寫入權限檢查對最近一個已存在上層目錄進行，不在確認前提前建立輸出目標子資料夾。設定使用 `ConfigSession` 做內容版本檢查及唯一暫存檔原子寫入。
 - GUI 背景工作不得全域 redirect stdout/stderr；事件以 job ID 過濾、進度合併、每次 drain 有預算。取消不可等候事件佇列；Tk 主執行緒不可 join 或回收子程序。`Escape` 僅用於關閉對話框與預覽視窗，主視窗不得綁定無確認直接中止轉碼的裸 `Escape`（第二階段 PR 8 修正）。
 - CLI 保留 `--input-dir`、`--output-dir` 與選填 `--output-subfolder`。所有來源／輸出規劃維持既有命名與取消、tmp 清理、promotion 契約。
 - 設定檔寫入必須維持版本驗證、UTF-8 與 temporary-file replace 的原子流程。
@@ -337,7 +337,7 @@ scripts/
   verify_frozen_local.py         Linux 實際打包及清空 PATH 的 Tk／轉碼驗證（非分發成品）
   build_release.py               Release allowlist、manifest、ZIP、checksum
   verify_release.py              用 updater staging 驗證 Release
-  check_runtime.py               執行環境驗證 CLI（--require-gui）
+  check_runtime.py               執行環境驗證 CLI（--require-gui／--require-ffmpeg）
 tests/
   test_entrypoint.py             統一入口、模式路由與 Windows UTF-8
   test_behavior_guards.py        版面、graph、targets、GUI、浮水印守衛
@@ -376,7 +376,7 @@ git diff --check
 
 注意：
 
-- Linux CI 會先安裝 `python3-tk`；本機 Python 若缺 Tkinter，GUI 守衛測試會失敗。
+- Linux CI 會先安裝 `python3-tk`；本機 Python 若缺 Tkinter，非 GUI 核心測試仍可正常執行（不發生 `ImportError`／`SystemExit`，僅需要真實 Tk display 的測試略過），而 `python -m scripts.check_runtime --require-gui` 會明確失敗。
 - 有 FFmpeg／FFprobe 時，`tests/test_video_info.py` 的整合測試會實際執行；
   缺少時只跳過該整合部分。
 - 修改 Release／updater／version 時另執行：

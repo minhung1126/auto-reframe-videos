@@ -62,6 +62,7 @@ class SelectionTests(unittest.TestCase):
             config = CompressConfig(video_files=selection, output_mode='source', max_workers=1)
             selection, _ = collect_videos((later,), selection)
             with patch('auto_reframe_core.video_utils.get_video_info', return_value=INFO), \
+                 patch('auto_reframe_core.runtime_paths.user_data_root', return_value=root / 'user-data'), \
                  patch('auto_reframe_core.batch_runner.run_parallel', return_value=(1, [])) as parallel:
                 self.assertEqual(run_video_batch(config, Mock(), '測試'), (1, []))
             tasks = parallel.call_args.args[0]
@@ -126,7 +127,10 @@ class MultiOutputTests(unittest.TestCase):
         stale.write_bytes(b'incomplete')
         unrelated = finals[0].parent / 'unrelated.tmp'
         unrelated.write_bytes(b'keep')
-        with patch('auto_reframe_core.batch_runner.run_parallel', return_value=(2, [])):
+        with (
+            patch('auto_reframe_core.runtime_paths.user_data_root', return_value=self.root / 'user-data'),
+            patch('auto_reframe_core.batch_runner.run_parallel', return_value=(2, [])),
+        ):
             run_video_batch(config, Mock(), '測試')
         self.assertFalse(stale.exists())
         self.assertEqual(unrelated.read_bytes(), b'keep')

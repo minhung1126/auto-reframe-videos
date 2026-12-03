@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: build/vendor
-          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('packaging/ffmpeg-sources.json', 'packaging/runtime-licenses.json', 'packaging/requirements-build.txt', 'scripts/build_ffmpeg_vendor.py') }}
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('packaging/ffmpeg-sources.json', 'packaging/runtime-licenses.json', 'packaging/requirements-build.txt', 'scripts/build_ffmpeg_vendor.py', 'scripts/build_desktop.py') }}
       - name: Prepare pinned FFmpeg tools
         if: env.VENDOR_MANIFEST != '' || steps.ffmpeg-cache.outputs.cache-hit != 'true'
         shell: bash

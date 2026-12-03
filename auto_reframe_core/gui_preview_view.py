@@ -13,7 +13,12 @@ from auto_reframe_core.preview import PreviewService
 
 class PreviewView:
     def open_preview(self):
-        if self.running or self.scan_busy or self.update_busy:
+        if (
+            self.running
+            or self.scan_busy
+            or self.update_busy
+            or getattr(self, "installing_update", False)
+        ):
             return
         if (
             getattr(self, "preview_window", None) is not None
@@ -82,7 +87,8 @@ class PreviewView:
         if getattr(self, "preview_target", None) is not None:
             current = self.preview_target.get()
             if not values:
-                self.preview_target.set("")
+                if current != "":
+                    self.preview_target.set("")
             elif current not in values:
                 self.preview_target.set("1")
         if schedule:
@@ -95,12 +101,20 @@ class PreviewView:
         ):
             return
         if getattr(self, "preview_after", None):
-            self.root.after_cancel(self.preview_after)
+            try:
+                self.root.after_cancel(self.preview_after)
+            except Exception:
+                pass
         self.preview_after = self.root.after(350, self._request_preview)
 
     def _request_preview(self):
         self.preview_after = None
-        if self.running or self.scan_busy or self.update_busy:
+        if (
+            self.running
+            or self.scan_busy
+            or self.update_busy
+            or getattr(self, "installing_update", False)
+        ):
             return
         try:
             mode, config = self._build_config()
@@ -118,6 +132,9 @@ class PreviewView:
             )
             self.preview_status.set("正在擷取畫面…")
         except Exception as error:
+            if getattr(self, "preview_service", None):
+                self.preview_service.cancel()
+            self.preview_id = None
             self.preview_status.set(str(error))
 
     def _receive_preview(self, event):
@@ -144,7 +161,10 @@ class PreviewView:
 
     def _cancel_preview(self):
         if getattr(self, "preview_after", None):
-            self.root.after_cancel(self.preview_after)
+            try:
+                self.root.after_cancel(self.preview_after)
+            except Exception:
+                pass
             self.preview_after = None
         if getattr(self, "preview_service", None):
             self.preview_service.cancel()
@@ -154,7 +174,10 @@ class PreviewView:
 
     def _close_preview(self):
         if getattr(self, "preview_after", None):
-            self.root.after_cancel(self.preview_after)
+            try:
+                self.root.after_cancel(self.preview_after)
+            except Exception:
+                pass
             self.preview_after = None
         if getattr(self, "preview_service", None):
             self.preview_service.cancel(close=True)
@@ -165,6 +188,7 @@ class PreviewView:
                 self.preview_label.configure(image="")
             except Exception:
                 pass
-        self.preview_window.destroy()
+        if getattr(self, "preview_window", None) is not None:
+            self.preview_window.destroy()
         self.preview_window = None
         self.preview_target_combo = None

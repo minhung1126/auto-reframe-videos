@@ -193,3 +193,92 @@ class DesktopBuildTests(unittest.TestCase):
             self.assertIn('--require-gui --require-ffmpeg', workflow)
             self.assertIn('brew install ffmpeg-full', workflow)
             self.assertIn('choco install ffmpeg', workflow)
+
+    def test_build_requirements_do_not_pin_conflicting_pefile_version(self):
+        repo = Path(__file__).resolve().parents[1]
+        requirements = (repo / 'packaging' / 'requirements-build.txt').read_text(encoding='utf-8')
+        self.assertIn('pefile==', requirements)
+        self.assertNotIn('pefile==2024.8.26', requirements)
+
+    def test_validate_vendor_and_smoke_bundle_enforce_licenses_metadata_and_clean_logs(self):
+        import stat
+        from scripts.build_desktop import validate_vendor
+        from scripts.verify_desktop import smoke_bundle
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            vendor = root / 'vendor'
+            (vendor / 'bin').mkdir(parents=True)
+            (vendor / 'licenses').mkdir(parents=True)
+            for tool in ('ffmpeg', 'ffprobe'):
+                (vendor / 'bin' / tool).write_bytes(tool.encode())
+            required_licenses = [
+                'FFmpeg.txt', 'x264.txt', 'x265.txt', 'freetype.txt', 'harfbuzz.txt',
+                'zlib.txt', 'Python.txt', 'Tcl.txt', 'Tk.txt',
+            ]
+            for name in required_licenses:
+                (vendor / 'licenses' / name).write_text('L' * 120, encoding='utf-8')
+            binaries = {
+                tool: hashlib.sha256((vendor / 'bin' / tool).read_bytes()).hexdigest()
+                for tool in ('ffmpeg', 'ffprobe')
+            }
+            provenance = {
+                'target': 'macos-arm64',
+                'version': '8.0.1',
+                'source_url': 'https://example.com/ffmpeg.tar.gz',
+                'build_recipe_url': 'https://example.com/recipe',
+                'corresponding_sources': {
+                    'ffmpeg': 'https://example.com/ffmpeg.tar.gz',
+                    'x264': 'https://example.com/x264.tar.gz',
+                    'x265': 'https://example.com/x265.tar.gz',
+                },
+                'binaries': binaries,
+            }
+            (vendor / 'provenance.json').write_text(json.dumps(provenance), encoding='utf-8')
+
+            def fake_run(*cmd, **_kwargs):
+                arg = cmd[1] if len(cmd) > 1 else ''
+                if cmd[0] == 'otool':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='tool:\n\t/usr/lib/libSystem.B.dylib\n', stderr='')
+                if cmd[0] == 'lipo':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='arm64\n', stderr='')
+                if arg == '-buildconf':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='--enable-gpl\n', stderr='')
+                if arg == '-encoders':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='libx264 libx265 aac h264_videotoolbox hevc_videotoolbox\n', stderr='')
+                if arg == '-decoders':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='png\n', stderr='')
+                if arg == '-filters':
+                    return subprocess.CompletedProcess(cmd, 0, stdout='drawtext scale crop pad overlay split colorchannelmixer\n', stderr='')
+                return subprocess.CompletedProcess(cmd, 0, stdout='ok\n', stderr='')
+
+            with patch('scripts.build_desktop.run', side_effect=fake_run):
+                validate_vendor(vendor, 'macos-arm64')
+                (vendor / 'licenses' / 'freetype.txt').unlink()
+                with self.assertRaisesRegex(ValueError, 'Missing license: freetype.txt'):
+                    validate_vendor(vendor, 'macos-arm64')
+
+            report = root / 'smoke.json'
+
+            def leave_threads_log(*_args, **_kwargs):
+                report.write_text(json.dumps({'status': 'passed'}), encoding='utf-8')
+                report.with_suffix('.threads.log').write_text('leftover', encoding='utf-8')
+                return subprocess.CompletedProcess([], 0)
+
+            with patch('scripts.verify_desktop.subprocess.run', side_effect=leave_threads_log):
+                with self.assertRaisesRegex(RuntimeError, 'threads diagnostic log'):
+                    smoke_bundle(root / 'app', 'local-linux', report)
+
+            special_zip = root / 'fifo.zip'
+            with zipfile.ZipFile(special_zip, 'w') as bundle:
+                entry = zipfile.ZipInfo('bin/pipe')
+                entry.external_attr = (stat.S_IFIFO | 0o644) << 16
+                bundle.writestr(entry, b'')
+            with self.assertRaisesRegex(ValueError, 'Special file'):
+                unpack_vendor(special_zip, root / 'out-fifo')
+
+            bomb_zip = root / 'bomb.zip'
+            with zipfile.ZipFile(bomb_zip, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
+                bundle.writestr('licenses/big.txt', b'A' * 200000)
+            with self.assertRaisesRegex(ValueError, 'compression ratio'):
+                unpack_vendor(bomb_zip, root / 'out-bomb')

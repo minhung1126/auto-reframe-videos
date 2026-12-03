@@ -30,6 +30,8 @@ from auto_reframe_core.gui_dialogs import (
 
 class JobView:
     def _add_items(self, items):
+        if getattr(self, "installing_update", False):
+            return
         if self.running or self.update_busy:
             messagebox.showinfo(
                 "處理中", "本次任務清單已固定，請完成後再修改。", parent=self.root
@@ -106,6 +108,7 @@ class JobView:
             self.running
             or self.scan_busy
             or self.update_busy
+            or getattr(self, "installing_update", False)
             or self._ensure_controller().busy
         ):
             return
@@ -397,6 +400,7 @@ class JobView:
             or getattr(self, "scan_busy", False)
             or getattr(self, "preflight_busy", False)
             or getattr(self, "update_busy", False)
+            or getattr(self, "installing_update", False)
         )
         if hasattr(self, "check_update_button"):
             self.check_update_button.configure(
@@ -413,7 +417,12 @@ class JobView:
             )
 
     def _set_footer_buttons(self, state):
-        if state == "normal" and (self.running or self.scan_busy or self.update_busy):
+        if state == "normal" and (
+            self.running
+            or self.scan_busy
+            or self.update_busy
+            or getattr(self, "installing_update", False)
+        ):
             state = "disabled"
         if hasattr(self, "stop_button"):
             controller = getattr(self, "job_controller", None)
@@ -452,10 +461,6 @@ class JobView:
             return
         self.running = False
         self._set_footer_buttons("normal")
-        if self.update_info is not None and self.update_info.available:
-            allowed, _reason = can_self_update(SCRIPT_DIR)
-            if (allowed or is_frozen()) and not self.update_busy:
-                self.install_update_button.configure(state="normal")
         success_count, failed_files = result
         if not self.video_progress_states:
             self.progress_summary_var.set("沒有可處理的影片")
@@ -478,10 +483,6 @@ class JobView:
         self._set_footer_buttons("normal")
         if not self.video_progress_states:
             self.progress_summary_var.set("無法建立影片任務")
-        if self.update_info is not None and self.update_info.available:
-            allowed, _reason = can_self_update(SCRIPT_DIR)
-            if (allowed or is_frozen()) and not self.update_busy:
-                self.install_update_button.configure(state="normal")
         self.status_var.set("處理失敗")
         self._append_log(f"\n[錯誤] {error}\n")
         messagebox.showerror("處理失敗", error, parent=self.root)

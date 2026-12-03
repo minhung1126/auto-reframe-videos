@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 
+from auto_reframe_core.job_errors import replace_with_retry
 from auto_reframe_core.version import __version__
 
 
@@ -17,9 +18,9 @@ _SANITIZE_RE = re.compile(
     r"(https?://\S+)"
     r"|'(?:\\\\[^\r\n'<>|*?]+|[A-Za-z]:[\\/][^\r\n'<>|*?]*|(?:/[^/\r\n'<>|*?]+){2,}/?)'"
     r'|"(?:\\\\[^\r\n"<>|*?]+|[A-Za-z]:[\\/][^\r\n"<>|*?]*|(?:/[^/\r\n"<>|*?]+){2,}/?)"'
-    r"|(\\\\[^\s\"'<>|*?]+)"
-    r"|((?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s\"'<>|*?]*)"
-    r"|((?<![A-Za-z0-9_.:/])(?:/[^/\s\"'<>|*?,;\]\)\r\n]+){2,}/?)"
+    r"|(\\\\[^\s\"'<>|*?（）「」『』【】、，。；：]+)"
+    r"|((?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s\"'<>|*?（）「」『』【】、，。；：]*)"
+    r"|((?<![A-Za-z0-9_.:/])(?:/[^/\s\"'<>|*?,;\]\)\r\n（）「」『』【】、，。；：]+){2,}/?)"
 )
 
 
@@ -40,13 +41,16 @@ def sanitize_log_text(text: str) -> str:
 
 
 def _rotate_log_files(path: Path, backup_count: int) -> None:
+    if backup_count <= 0:
+        path.unlink(missing_ok=True)
+        return
     for index in range(backup_count, 0, -1):
         source = path if index == 1 else path.with_name(f"{path.name}.{index - 1}")
         destination = path.with_name(f"{path.name}.{index}")
         if source.exists():
             if destination.exists():
                 destination.unlink(missing_ok=True)
-            source.replace(destination)
+            replace_with_retry(source, destination)
 
 
 def _append_rotating_log(
@@ -132,6 +136,9 @@ class RotatingLogStream:
     def flush(self) -> None:
         pass
 
+    def writelines(self, lines) -> None:
+        self.write("".join(str(line) for line in lines))
+
     def isatty(self) -> bool:
         return False
 
@@ -211,8 +218,6 @@ def diagnostic_report(result=None):
 
 
 def export_diagnostics(path, result=None):
-    from pathlib import Path
-
     Path(path).write_text(
         json.dumps(diagnostic_report(result), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",

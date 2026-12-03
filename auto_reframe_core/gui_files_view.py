@@ -5,7 +5,6 @@ try:
     from tkinter import filedialog, ttk
 except ImportError:  # pragma: no cover - depends on the Python distribution
     tk = filedialog = ttk = None
-from auto_reframe_core.gui_constants import VIDEO_EXTENSIONS
 
 
 class FilesView:
@@ -90,6 +89,7 @@ class FilesView:
             or getattr(self, "scan_busy", False)
             or getattr(self, "preflight_busy", False)
             or getattr(self, "update_busy", False)
+            or getattr(self, "installing_update", False)
             or (controller is not None and controller.busy)
         )
 

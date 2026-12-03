@@ -175,7 +175,7 @@ def build_vendor(target, destination):
         if not files:
             raise RuntimeError('Missing upstream license: ' + name)
         label = 'FFmpeg' if name == 'ffmpeg' else name
-        (licenses / (label + '.txt')).write_text('\n\n'.join(p.read_text(errors='replace') for p in files), encoding='utf-8')
+        (licenses / (label + '.txt')).write_text('\n\n'.join(p.read_text(encoding='utf-8', errors='replace') for p in files), encoding='utf-8')
     runtime_sources = json.loads((ROOT / 'packaging' / 'runtime-licenses.json').read_text())
     for name, entry in runtime_sources.items():
         cached = cache / (name + '-license.txt')
@@ -196,12 +196,14 @@ def build_vendor(target, destination):
         provenance['patches'] = {'vpl': 'Restrict legacy wcscpy_s/wcscat_s fallback to old MSVC; MinGW provides these functions.'}
     (destination / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
     if windows:
+        for stale_dll in (destination / 'bin').glob('*.dll'):
+            stale_dll.unlink(missing_ok=True)
         for stale in licenses.glob('mingw-runtime-*.txt'):
             stale.unlink(missing_ok=True)
         toolchain_licenses = msys_root / 'mingw64' / 'share' / 'licenses'
         selected = [
             p for p in toolchain_licenses.rglob('*')
-            if p.is_file() and any(
+            if p.is_file() and p.stat().st_size > 0 and any(
                 word in str(p.relative_to(toolchain_licenses)).lower()
                 for word in ('gcc', 'mingw', 'pthread', 'crt', 'headers')
             )

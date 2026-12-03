@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 import errno
 import json
+import os
 from pathlib import Path
 from queue import Empty
 import shutil
@@ -167,11 +168,20 @@ except ConfigConflictError:
 
     def test_second_process_cannot_acquire_and_crash_releases_ownership(self):
         with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data"
             output = Path(temporary) / "輸出 空白.mp4"
+            env = dict(
+                os.environ,
+                HOME=str(data_dir),
+                USERPROFILE=str(data_dir),
+                XDG_CONFIG_HOME=str(data_dir),
+                LOCALAPPDATA=str(data_dir),
+            )
             script = "from auto_reframe_core.output_locks import OutputLocks; import sys; lock=OutputLocks([sys.argv[1]]).acquire(); print('locked', flush=True); sys.stdin.readline()"
             process = subprocess.Popen(
                 [sys.executable, "-u", "-c", script, str(output)],
                 cwd=ROOT,
+                env=env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -179,15 +189,16 @@ except ConfigConflictError:
             )
             try:
                 self.assertEqual(process.stdout.readline().strip(), "locked")
-                with self.assertRaisesRegex(OutputBusyError, "其他工作"):
-                    OutputLocks([output]).acquire()
-                # Unrelated outputs are still independently usable.
-                with OutputLocks([output.with_name("other.mp4")]):
-                    pass
-                process.kill()
-                process.wait(timeout=3)
-                with OutputLocks([output]):
-                    pass
+                with patch.dict(os.environ, env):
+                    with self.assertRaisesRegex(OutputBusyError, "其他工作"):
+                        OutputLocks([output]).acquire()
+                    # Unrelated outputs are still independently usable.
+                    with OutputLocks([output.with_name("other.mp4")]):
+                        pass
+                    process.kill()
+                    process.wait(timeout=3)
+                    with OutputLocks([output]):
+                        pass
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -195,6 +206,7 @@ except ConfigConflictError:
 
     def test_conflicting_job_never_cleans_another_jobs_tmp(self):
         with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data"
             source = Path(temporary) / "source.mp4"
             source.write_bytes(b"source")
             config = CompressConfig(
@@ -208,9 +220,10 @@ except ConfigConflictError:
             tmp = final.with_name(final.name + ".tmp")
             tmp.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_bytes(b"other job owns this")
-            with OutputLocks(config.prepared_batch.finals):
-                with self.assertRaises(OutputBusyError):
-                    run_video_batch_result(config, lambda *_: True, "test")
+            with patch("auto_reframe_core.runtime_paths.user_data_root", return_value=data_dir):
+                with OutputLocks(config.prepared_batch.finals):
+                    with self.assertRaises(OutputBusyError):
+                        run_video_batch_result(config, lambda *_: True, "test")
             self.assertEqual(tmp.read_bytes(), b"other job owns this")
 
     def test_config_sessions_and_independent_process_detect_stale_writes(self):
@@ -734,18 +747,27 @@ class Phase2ConvergenceTests(unittest.TestCase):
             tmps = [f.with_name(f.name + ".tmp") for f in prepared.finals]
 
             original_replace = Path.replace
+            original_unlink = Path.unlink
 
             def fail_second(path_obj, dst):
                 if path_obj == tmps[1]:
                     raise OSError("boom")
                 return original_replace(path_obj, dst)
 
-            with patch.object(Path, "replace", fail_second):
-                with self.assertRaises(OSError):
+            def fail_first_rollback(path_obj, *args, **kwargs):
+                if path_obj == prepared.finals[0]:
+                    raise PermissionError("locked during rollback")
+                return original_unlink(path_obj, *args, **kwargs)
+
+            with (
+                patch.object(Path, "replace", fail_second),
+                patch.object(Path, "unlink", fail_first_rollback),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "輸出替換失敗"):
                     promote_temp_outputs(tmps, list(prepared.finals))
             shared_root = prepared.finals[0].parent.parent
-            journal = shared_root / ".arv-transaction-stale.json"
-            journal.write_text(json.dumps({"outputs": [str(p) for p in prepared.finals]}), encoding="utf-8")
+            self.assertTrue(list(shared_root.glob(".arv-transaction-*.json")))
+            self.assertFalse(list(prepared.finals[0].parent.glob(".arv-transaction-*.json")))
             single_target = CompressConfig(
                 video_files=(source,),
                 output_dir=str(out_dir),
@@ -816,6 +838,99 @@ class Phase2ConvergenceTests(unittest.TestCase):
                 self.assertEqual(cli.main(["--desktop-smoke", str(report_path)]), 0)
             self.assertFalse(report_path.with_suffix(".threads.log").exists())
             self.assertFalse((log_dir / "application.log").exists())
+
+    def test_event_buffer_preserves_chronological_order_across_interleaved_states(self):
+        cases = [
+            ("queued-started-progress", [("queued", 0), ("started", 0), ("progress", 45)]),
+            ("progress-retry-progress", [("progress", 50), ("retry", 0), ("progress", 15)]),
+            ("progress-stalled-resumed-progress", [("progress", 30), ("stalled", 30), ("resumed", 30), ("progress", 60)]),
+            ("progress-committing-progress", [("progress", 95), ("committing", 100), ("progress", 10)]),
+        ]
+        for label, sequence in cases:
+            with self.subTest(label=label):
+                buffer = EventBuffer(maxsize=32, progress_limit=32)
+                for kind, pct in sequence:
+                    buffer.put(
+                        JobEvent(
+                            "job1",
+                            "video_progress",
+                            VideoProgressEvent(kind, 1, 1, "a.mp4", pct),
+                        )
+                    )
+                drained = []
+                while buffer.qsize():
+                    item = buffer.get_nowait().payload
+                    drained.append((item.kind, item.progress))
+                if label == "queued-started-progress":
+                    self.assertEqual(drained, [("started", 0), ("progress", 45)])
+                elif label == "progress-retry-progress":
+                    self.assertEqual(drained, [("retry", 0), ("progress", 15)])
+                elif label == "progress-stalled-resumed-progress":
+                    self.assertEqual(drained, [("stalled", 30), ("resumed", 30), ("progress", 60)])
+                else:
+                    self.assertEqual(drained, [("committing", 100), ("progress", 10)])
+
+    def test_migration_wraps_lock_permission_and_stat_errors_and_nearest_dir_rejects_broken_symlink(self):
+        from auto_reframe_core.config_store import ConfigMigrationError
+        from auto_reframe_core.output_plans import _nearest_existing_dir
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            old = root / "legacy" / "config.json"
+            new = root / "data" / "config.json"
+            defaults = load_config(ROOT / "config.json.example")
+            save_config(old, {"workers": 2})
+
+            with patch("auto_reframe_core.config_migration.FileLock.__enter__", side_effect=PermissionError("read-only dir")):
+                with self.assertRaises(ConfigMigrationError) as ctx:
+                    migrate_config(new, [old], defaults, normalize_gui_settings)
+                self.assertEqual(ctx.exception.source_path, old)
+
+            original_exists = Path.exists
+
+            def fail_old_exists(path_obj):
+                if path_obj == old:
+                    raise PermissionError("unreadable")
+                return original_exists(path_obj)
+
+            with patch.object(Path, "exists", fail_old_exists):
+                with self.assertRaises(ConfigMigrationError) as ctx:
+                    migrate_config(new, [old], defaults, normalize_gui_settings)
+                self.assertEqual(ctx.exception.source_path, old)
+
+            broken = root / "broken-link"
+            try:
+                broken.symlink_to(root / "does-not-exist")
+            except OSError:
+                self.skipTest("Symlinks unavailable")
+            with self.assertRaisesRegex(ValueError, "不是資料夾"):
+                _nearest_existing_dir(broken / "sub")
+
+    def test_diagnostics_data_root_fullwidth_sanitization_writelines_and_zero_backup_rotation(self):
+        from auto_reframe_core.diagnostics import (
+            RotatingLogStream,
+            _rotate_log_files,
+            local_logger,
+            sanitize_log_text,
+        )
+
+        sanitized = sanitize_log_text("輸出（/Users/alice/Movies/out.mp4）完成")
+        self.assertEqual(sanitized, "輸出（<path>）完成")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            data_root = Path(temporary) / "data"
+            logger = local_logger(data_root=data_root)
+            logger.info("isolated test")
+            for handler in logger.handlers:
+                handler.flush()
+            self.assertTrue((data_root / "logs" / "jobs.log").is_file())
+
+            app_log = Path(temporary) / "app.log"
+            stream = RotatingLogStream(app_log, max_bytes=1024, backup_count=1)
+            stream.writelines(["line1\n", "line2\n"])
+            self.assertEqual(app_log.read_text(encoding="utf-8"), "line1\nline2\n")
+            _rotate_log_files(app_log, 0)
+            self.assertFalse(app_log.exists())
 
 
 if __name__ == "__main__":
