@@ -5,6 +5,7 @@ Auto Compress Video (H.264 / H.265)
 同時輸出 H.265 (HEVC) 與 H.264 (AVC) 兩種版本，採用單次解碼 + filter_complex split 以提高效能。
 """
 
+from hashlib import sha256
 import sys
 from pathlib import Path
 from auto_reframe_core.runtime_paths import resource_root, tool_path, logs_root
@@ -22,7 +23,6 @@ from auto_reframe_core.output_plans import (
 )
 from auto_reframe_core.platform_profile import (
     pause_for_windows_shell,
-    should_pause_with_windows_prompt,
 )
 from auto_reframe_core.video_utils import (
     # 影片資訊
@@ -183,13 +183,14 @@ class VideoCompressor:
                 progress=100,
                 phase="無需處理",
             )
-            if context is not None:
+            if context is not None and prepared is not None:
                 context.record_targets(file_path, prepared.entries[file_path].plans[0][1].finals, "skipped")
             return True
 
         debug_log_path = None
         if self.config.debug:
-            debug_log_path = logs_root() / f"ffmpeg_debug_{file_path.stem}_compress.log"
+            source_hash = sha256(str(file_path.resolve()).encode("utf-8", errors="replace")).hexdigest()[:8]
+            debug_log_path = logs_root() / f"ffmpeg_debug_{file_path.stem}_{source_hash}_compress.log"
 
         attempts = self._ffmpeg_attempts(file_path, plan.active_maps, info)
         return execute_output_plan(
@@ -244,10 +245,7 @@ def main(input_dir="input", output_dir="output", *, output_subfolder=""):
     if context.cancellation.cancelled:
         return 130
 
-    if should_pause_with_windows_prompt():
-        pause_for_windows_shell()
-    else:
-        input("\n請按 Enter 鍵結束...")
+    pause_for_windows_shell()
 
 
 if __name__ == "__main__":

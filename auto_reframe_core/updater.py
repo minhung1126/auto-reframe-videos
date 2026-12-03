@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 import zipfile
 
 from auto_reframe_core.version import __version__
-from auto_reframe_core.runtime_paths import is_frozen, resource_root
+from auto_reframe_core.runtime_paths import is_frozen, logs_root, resource_root
 from auto_reframe_core.platform_profile import desktop_asset_name
 
 
@@ -37,6 +37,7 @@ MAX_EXTRACTED_BYTES = 256 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500
 MAX_COMPRESSION_RATIO = 250
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+ALLOWED_COMPRESS_TYPES = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 MANIFEST_NAME = ".release-manifest.json"
 ALLOWED_DOWNLOAD_HOSTS = frozenset(
     {
@@ -305,8 +306,12 @@ def _safe_relative_path(value: str) -> PurePosixPath:
         not value
         or len(value) > 1024
         or "\\" in value
-        or any(ord(char) < 32 for char in value)
+        or "//" in value
+        or value.startswith("/")
+        or value.endswith("/")
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
         or any(char in '<>:"|?*' for char in value)
+        or any(part in ("", ".", "..") for part in value.split("/"))
     ):
         raise UpdateError(f"更新檔包含不安全路徑: {value!r}")
     path = PurePosixPath(value)
@@ -389,6 +394,8 @@ def stage_update(
             files_by_relative = {}
             manifest_entry = None
             for entry in entries:
+                if entry.orig_filename != entry.filename or "\\" in entry.orig_filename or "//" in entry.filename:
+                    raise UpdateError(f"更新檔包含不安全路徑: {entry.orig_filename!r}")
                 name = entry.filename
                 if not name.startswith(expected_prefix):
                     raise UpdateError("更新壓縮檔的根目錄名稱不正確。")
@@ -396,8 +403,18 @@ def stage_update(
                 if not relative_name:
                     continue
                 if entry.is_dir():
+                    if (
+                        not relative_name.endswith("/")
+                        or relative_name.endswith("//")
+                        or entry.file_size != 0
+                    ):
+                        raise UpdateError(f"更新檔包含不安全路徑: {relative_name!r}")
                     _safe_relative_path(relative_name.rstrip("/"))
                     continue
+                if relative_name.endswith("/"):
+                    raise UpdateError(f"更新檔包含不安全路徑: {relative_name!r}")
+                if entry.compress_type not in ALLOWED_COMPRESS_TYPES:
+                    raise UpdateError("更新壓縮檔使用不支援的壓縮格式。")
                 relative = _safe_relative_path(relative_name)
                 key = _path_key(relative)
                 if key in names:
@@ -430,12 +447,18 @@ def stage_update(
 
             if manifest_entry is None:
                 raise UpdateError(f"更新壓縮檔缺少 {MANIFEST_NAME}。")
-            manifest_payload = bundle.read(manifest_entry)
+            with bundle.open(manifest_entry) as manifest_stream:
+                manifest_payload = manifest_stream.read(MAX_MANIFEST_BYTES + 1)
+            if len(manifest_payload) > MAX_MANIFEST_BYTES:
+                raise UpdateError("Release manifest 超過安全限制。")
+            if len(manifest_payload) != manifest_entry.file_size:
+                raise UpdateError("Release manifest 檔案大小不符。")
             manifest = _load_manifest_bytes(manifest_payload, info.latest_version)
             manifest_files = {item["path"]: item for item in manifest["files"]}
             if set(manifest_files) != set(files_by_relative):
                 raise UpdateError("更新壓縮檔內容與 Release manifest 不一致。")
 
+            actual_total_extracted = 0
             for relative_name, item in manifest_files.items():
                 entry = files_by_relative[relative_name]
                 if entry.file_size != item["size"]:
@@ -443,13 +466,22 @@ def stage_update(
                 target = staged_root.joinpath(*PurePosixPath(relative_name).parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 hasher = hashlib.sha256()
+                written = 0
                 with bundle.open(entry) as source, target.open("wb") as output:
                     while True:
                         block = source.read(1024 * 1024)
                         if not block:
                             break
+                        written += len(block)
+                        actual_total_extracted += len(block)
+                        if written > item["size"]:
+                            raise UpdateError(f"更新檔案大小不符: {relative_name}")
+                        if actual_total_extracted > MAX_EXTRACTED_BYTES:
+                            raise UpdateError("更新壓縮檔解壓後超過安全限制。")
                         output.write(block)
                         hasher.update(block)
+                if written != item["size"]:
+                    raise UpdateError(f"更新檔案大小不符: {relative_name}")
                 if hasher.hexdigest() != item["sha256"]:
                     raise UpdateError(f"更新檔案 SHA-256 不符: {relative_name}")
                 try:
@@ -498,6 +530,23 @@ def prepare_update(
     allowed, reason = can_self_update(install_root)
     if not allowed:
         raise UpdateError(reason)
+    from auto_reframe_core.update_installer import (
+        InstallError,
+        _load_manifest,
+        find_local_modifications,
+    )
+
+    root = Path(install_root).resolve()
+    try:
+        installed_manifest = _load_manifest(root / MANIFEST_NAME)
+        local_changes = find_local_modifications(root, installed_manifest)
+    except InstallError as exc:
+        raise UpdateError(str(exc)) from exc
+    if local_changes:
+        preview = ", ".join(local_changes[:8])
+        if len(local_changes) > 8:
+            preview += ", ..."
+        raise UpdateError(f"已安裝檔案曾被本機修改，已取消下載更新：{preview}")
     workspace = Path(tempfile.mkdtemp(prefix="auto-reframe-update-"))
     try:
         archive = download_update(info, workspace, progress=progress)
@@ -512,6 +561,8 @@ def launch_installer(
     install_root: Path,
     restart_command: Sequence[str],
     parent_pid: Optional[int] = None,
+    *,
+    error_log_path: Optional[Path] = None,
 ) -> subprocess.Popen:
     """Launch a detached helper that applies the staged files after GUI exit."""
     root = Path(install_root).resolve()
@@ -526,6 +577,11 @@ def launch_installer(
         raise UpdateError("找不到更新安裝程式。")
     helper = staged.work_dir / "update_installer.py"
     shutil.copy2(source_helper, helper)
+    resolved_error_log = (
+        Path(error_log_path)
+        if error_log_path is not None
+        else (logs_root(create=False) / "update-error.log")
+    )
     plan = {
         "format_version": 1,
         "parent_pid": int(parent_pid or os.getpid()),
@@ -534,6 +590,7 @@ def launch_installer(
         "manifest_path": str(staged.manifest_path.resolve()),
         "version": staged.info.latest_version,
         "restart_command": [str(part) for part in restart_command],
+        "error_log_path": str(resolved_error_log.expanduser().resolve()),
     }
     plan_path = staged.work_dir / "install-plan.json"
     plan_path.write_text(

@@ -2,8 +2,11 @@
 
 import base64
 import math
-import tkinter as tk
-from tkinter import ttk
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = ttk = None
 
 from auto_reframe_core.preview import PreviewService
 
@@ -17,7 +20,7 @@ class PreviewView:
             and self.preview_window.winfo_exists()
         ):
             self.preview_window.lift()
-            self._schedule_preview()
+            self._sync_preview_targets(schedule=True)
             return
         window = self.preview_window = tk.Toplevel(self.root)
         window.title("單幀預覽")
@@ -33,7 +36,7 @@ class PreviewView:
             side="left", padx=6
         )
         ttk.Label(controls, text="輸出目標序號").pack(side="left")
-        ttk.Combobox(
+        self.preview_target_combo = ttk.Combobox(
             controls,
             textvariable=self.preview_target,
             width=5,
@@ -42,7 +45,8 @@ class PreviewView:
                 str(index)
                 for index in range(1, len(self.targets[self._mode_key()]) + 1)
             ],
-        ).pack(side="left", padx=6)
+        )
+        self.preview_target_combo.pack(side="left", padx=6)
         ttk.Button(controls, text="更新預覽", command=self._schedule_preview).pack(
             side="left"
         )
@@ -60,7 +64,29 @@ class PreviewView:
         self.preview_target.trace_add("write", lambda *_: self._schedule_preview())
         window.protocol("WM_DELETE_WINDOW", self._close_preview)
         window.bind("<Escape>", lambda _: self._close_preview())
-        self._schedule_preview()
+        self._sync_preview_targets(schedule=True)
+
+    def _sync_preview_targets(self, *, schedule=False):
+        if (
+            not getattr(self, "preview_window", None)
+            or not self.preview_window.winfo_exists()
+        ):
+            return
+        targets = self.targets.get(self._mode_key(), ())
+        values = [str(index) for index in range(1, len(targets) + 1)]
+        if getattr(self, "preview_target_combo", None) is not None:
+            self.preview_target_combo.configure(
+                values=values,
+                state="readonly" if values else "disabled",
+            )
+        if getattr(self, "preview_target", None) is not None:
+            current = self.preview_target.get()
+            if not values:
+                self.preview_target.set("")
+            elif current not in values:
+                self.preview_target.set("1")
+        if schedule:
+            self._schedule_preview()
 
     def _schedule_preview(self, *_):
         if (
@@ -97,6 +123,11 @@ class PreviewView:
     def _receive_preview(self, event):
         if event.job_id != getattr(self, "preview_id", None):
             return
+        if (
+            not getattr(self, "preview_window", None)
+            or not self.preview_window.winfo_exists()
+        ):
+            return
         if event.kind == "preview_error":
             self.preview_status.set(event.payload)
             return
@@ -112,6 +143,9 @@ class PreviewView:
         self.preview_status.set(f"正式輸出尺寸 {width} × {height}；預覽已縮小顯示。")
 
     def _cancel_preview(self):
+        if getattr(self, "preview_after", None):
+            self.root.after_cancel(self.preview_after)
+            self.preview_after = None
         if getattr(self, "preview_service", None):
             self.preview_service.cancel()
             self.preview_id = None
@@ -125,5 +159,12 @@ class PreviewView:
         if getattr(self, "preview_service", None):
             self.preview_service.cancel(close=True)
         self.preview_id = None
+        self.preview_image = None
+        if getattr(self, "preview_label", None) is not None:
+            try:
+                self.preview_label.configure(image="")
+            except Exception:
+                pass
         self.preview_window.destroy()
         self.preview_window = None
+        self.preview_target_combo = None

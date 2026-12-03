@@ -6,14 +6,21 @@ from auto_reframe_core.process_runner import TaskCancelled
 VIDEO_EXTENSIONS = frozenset({'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.ts', '.m4v'})
 
 
+def _file_identity(stat_result):
+    if stat_result.st_dev != 0 and stat_result.st_ino != 0:
+        return (stat_result.st_dev, stat_result.st_ino)
+    return None
+
+
 def collect_videos(items, existing=(), recursive=False, *, task_context=None):
     videos = list(existing)
     seen = {os.path.normcase(str(Path(path).resolve())) for path in videos}
     identities = set()
     for path in videos:
         try:
-            stat = Path(path).stat()
-            identities.add((stat.st_dev, stat.st_ino))
+            identity = _file_identity(Path(path).stat())
+            if identity is not None:
+                identities.add(identity)
         except OSError:
             pass
     errors = []
@@ -46,12 +53,12 @@ def collect_videos(items, existing=(), recursive=False, *, task_context=None):
                             raise ValueError('檔案是空的')
                     resolved = candidate.resolve(strict=True)
                     key = os.path.normcase(str(resolved))
-                    stat = resolved.stat()
-                    identity = (stat.st_dev, stat.st_ino)
-                    if key not in seen and identity not in identities:
+                    identity = _file_identity(resolved.stat())
+                    if key not in seen and (identity is None or identity not in identities):
                         videos.append(resolved)
                         seen.add(key)
-                        identities.add(identity)
+                        if identity is not None:
+                            identities.add(identity)
                 except TaskCancelled:
                     raise
                 except (OSError, ValueError) as exc:

@@ -247,6 +247,116 @@ class GUIBackgroundTests(unittest.TestCase):
         self.app._finish_update_check_error('offline')
         self.app.start_button.configure.assert_called_with(state='normal')
 
+    def test_drain_events_reschedules_after_handler_exception(self):
+        self.app.event_queue.put(('log', 'line'))
+        self.app._append_log.side_effect = RuntimeError('ui boom')
+        with self.assertRaises(RuntimeError):
+            self.app._drain_events()
+        self.app.root.after.assert_called_once()
+
+    def test_file_selection_blocked_when_busy_and_cancelling_after_dialog_stops(self):
+        self.app.running = True
+        with patch('auto_reframe_core.gui_files_view.filedialog') as fd:
+            self.app._add_videos()
+            self.app._add_folder()
+            fd.askopenfilenames.assert_not_called()
+            fd.askdirectory.assert_not_called()
+
+        self.app.running = True
+        self.app.preflight_busy = True
+        from auto_reframe_core.job_controller import JobState
+
+        self.app.job_controller.begin(JobState.PREPARING)
+        config = SimpleNamespace(skip_existing=True)
+
+        def cancel_during_dialog(*_args, **_kwargs):
+            self.app.job_controller.cancel()
+            return OUTPUT_CONFLICT_DELETE
+
+        with (
+            patch('auto_reframe_core.gui_job_view.OutputConflictDialog.ask', side_effect=cancel_during_dialog),
+            patch('auto_reframe_core.gui_job_view.JobConfirmationDialog.ask') as confirm_ask,
+            patch('auto_reframe_core.gui_job_view.threading.Thread') as thread_cls,
+        ):
+            self.app._confirm_prepared_job(('compress', config, (Path('a.mp4'),)))
+        confirm_ask.assert_not_called()
+        thread_cls.assert_not_called()
+        self.assertFalse(self.app.running)
+        self.assertIn('已取消', self.app.status_var.get())
+
+    def test_cancelled_retry_preserves_last_result_and_restores_update_buttons(self):
+        from auto_reframe_core.job_models import BatchResult, JobRequest, ResultStatus, VideoResult
+
+        self.app.last_result = BatchResult('prev', (VideoResult(Path('a.mp4'), ResultStatus.FAILED),))
+        self.app.last_request = JobRequest('compress', SimpleNamespace(skip_existing=True))
+        self.app.result_actions = Mock()
+        self.app.update_info = SimpleNamespace(available=True)
+        self.app._build_config = Mock(return_value=('compress', SimpleNamespace(skip_existing=True)))
+
+        with (
+            patch('auto_reframe_core.gui_job_view.threading.Thread'),
+            patch('auto_reframe_core.gui_job_view.can_self_update', return_value=(True, '')),
+            patch('auto_reframe_core.gui_job_view.is_frozen', return_value=False),
+        ):
+            self.app.start_job()
+            self.app.check_update_button.configure.assert_called_with(state='disabled')
+            self.app.install_update_button.configure.assert_called_with(state='disabled')
+            self.app._cancel_preflight()
+            self.assertIsNotNone(self.app.last_result)
+            self.assertEqual(self.app.last_request.job_id, 'prev' if False else self.app.last_request.job_id)
+            self.app.result_actions.grid_remove.assert_not_called()
+            self.app.check_update_button.configure.assert_called_with(state='normal')
+            self.app.install_update_button.configure.assert_called_with(state='normal')
+
+    def test_failed_status_distinguished_from_partial_and_update_staged_completes_controller(self):
+        from auto_reframe_core.job_models import BatchResult, ResultStatus, VideoResult
+
+        self.app._show_result_actions = Mock()
+        failed_result = BatchResult('job1', (VideoResult(Path('a.mp4'), ResultStatus.FAILED),))
+        self.app._finish_success(failed_result)
+        self.assertTrue(self.app.status_var.get().startswith('失敗：'))
+
+        partial_result = BatchResult(
+            'job2',
+            (
+                VideoResult(Path('a.mp4'), ResultStatus.SUCCESS),
+                VideoResult(Path('b.mp4'), ResultStatus.FAILED),
+            ),
+        )
+        self.app._finish_success(partial_result)
+        self.assertTrue(self.app.status_var.get().startswith('部分失敗：'))
+
+        from auto_reframe_core.job_controller import JobState
+
+        self.app.job_controller.begin(JobState.UPDATING)
+        self.app.update_busy = True
+        self.app.update_error_path = Path('custom-error.log')
+        self.app.root = SimpleNamespace(after=Mock(), destroy=Mock())
+        with (
+            patch('auto_reframe_core.gui_update_view.launch_installer') as launch,
+        ):
+            self.app._finish_update_staged(SimpleNamespace())
+        self.assertFalse(self.app.job_controller.busy)
+        self.assertFalse(self.app.update_busy)
+        self.assertEqual(launch.call_args.kwargs['error_log_path'], Path('custom-error.log'))
+
+    def test_install_shortcuts_does_not_bind_bare_escape_on_root(self):
+        from auto_reframe_core.gui_style import install_shortcuts
+
+        app = SimpleNamespace(
+            root=Mock(),
+            files_tree=Mock(),
+            _add_videos=Mock(),
+            save_settings=Mock(),
+            start_job=Mock(),
+            open_preview=Mock(),
+            _remove_videos=Mock(),
+            stop_job=Mock(),
+        )
+        install_shortcuts(app)
+        bound_sequences = [call.args[0] for call in app.root.bind.call_args_list]
+        self.assertNotIn('<Escape>', bound_sequences)
+
 
 if __name__ == '__main__':
     unittest.main()

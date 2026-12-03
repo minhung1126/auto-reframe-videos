@@ -1,8 +1,11 @@
 """Result actions preserve the original request and retry only failed sources."""
 
 from dataclasses import replace
-from tkinter import filedialog, messagebox, scrolledtext, ttk
-import tkinter as tk
+try:
+    from tkinter import filedialog, messagebox, scrolledtext, ttk
+    import tkinter as tk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    filedialog = messagebox = scrolledtext = ttk = tk = None
 
 from auto_reframe_core.diagnostics import export_diagnostics
 
@@ -101,5 +104,9 @@ class ResultsView:
             filetypes=(("JSON", "*.json"),),
         )
         if path:
-            export_diagnostics(path, self.last_result)
+            try:
+                export_diagnostics(path, self.last_result)
+            except OSError as exc:
+                messagebox.showerror("無法匯出診斷摘要", str(exc), parent=self.root)
+                return
             self.status_var.set("已匯出環境與錯誤種類摘要；不含影片、文字或個人路徑")

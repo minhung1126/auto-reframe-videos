@@ -115,6 +115,7 @@ class TaskContext:
     job_id: str = field(default_factory=lambda: uuid4().hex)
     cancellation: ProcessCancellation = field(default_factory=ProcessCancellation)
     event_sink: Callable | None = None
+    log_dir: Any = None
     output_lease: Any = None
     target_results: dict = field(default_factory=dict)
     errors: dict = field(default_factory=dict)
@@ -125,15 +126,20 @@ class TaskContext:
 
     def emit(self, kind, payload=None):
         if kind in {"log", "encoders", "error", "done", "cancelled"}:
-            from auto_reframe_core.diagnostics import local_logger
+            from auto_reframe_core.diagnostics import local_logger, sanitize_log_text
 
             try:
+                summary = (
+                    sanitize_log_text(str(payload)[:3000])
+                    if kind in {"log", "encoders", "error"}
+                    else ""
+                )
                 # Event summaries keep full media/config data out of persistent logs.
-                local_logger().info(
+                local_logger(log_dir=self.log_dir).info(
                     "job=%s event=%s %s",
                     self.job_id,
                     kind,
-                    str(payload)[:3000] if kind in {"log", "encoders", "error"} else "",
+                    summary,
                 )
             except OSError:
                 pass

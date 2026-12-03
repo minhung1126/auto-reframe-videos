@@ -24,6 +24,14 @@ class ConfigConflictError(ConfigStoreError):
     """Another application instance changed this document after it was read."""
 
 
+class ConfigMigrationError(ConfigStoreError):
+    """Legacy settings migration failed while preserving the older document."""
+
+    def __init__(self, message, *, source_path=None):
+        super().__init__(message)
+        self.source_path = Path(source_path) if source_path is not None else None
+
+
 def config_revision(path):
     try:
         return sha256(Path(path).read_bytes()).hexdigest()
@@ -42,7 +50,7 @@ def load_config(path: Path) -> Optional[dict]:
     if not config_path.is_file():
         return None
     try:
-        document = json.loads(config_path.read_text(encoding="utf-8"))
+        document = json.loads(config_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ConfigStoreError(f"無法讀取設定檔 {config_path}: {exc}") from exc
     if not isinstance(document, dict):
@@ -125,8 +133,11 @@ class ConfigSession:
     def recover(self):
         """Preserve the exact broken file before the user elects to use defaults."""
         from uuid import uuid4
-        with FileLock(self.path.with_name(self.path.name + ".lock"), timeout=2):
-            backup = self.path.with_name(f"config.recovered-{uuid4().hex}.json")
-            self.path.replace(backup)
-            self.revision = None
-            return backup
+        try:
+            with FileLock(self.path.with_name(self.path.name + ".lock"), timeout=2):
+                backup = self.path.with_name(f"config.recovered-{uuid4().hex}.json")
+                replace_with_retry(self.path, backup)
+                self.revision = None
+                return backup
+        except (OSError, OutputBusyError) as exc:
+            raise ConfigStoreError(f"無法保留並復原設定檔 {self.path}: {exc}") from exc

@@ -1,7 +1,10 @@
 """Desktop activity presentation and interaction."""
 
 from auto_reframe_core.video_utils import VideoProgressEvent
-from tkinter import scrolledtext, ttk
+try:
+    from tkinter import scrolledtext, ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    scrolledtext = ttk = None
 from auto_reframe_core.gui_dialogs import format_video_event_log
 
 
@@ -54,6 +57,7 @@ class ActivityView:
             "cancelled": "已取消",
             "committing": "正在提交",
             "stalled": "等待回應",
+            "resumed": "重試中" if event.attempt > 1 else "處理中",
         }
         status = status_by_kind.get(event.kind, "處理中")
         phase = event.phase or current_phase

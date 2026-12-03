@@ -102,7 +102,7 @@ def bundle_windows_runtime(vendor, toolchain):
     if runtime:
         compiler = run(str(toolchain / 'mingw64/bin/gcc.exe'), '-dumpfullversion', capture_output=True, text=True).stdout.strip()
         provenance['windows_runtime'] = {'gcc_version': compiler, 'binaries': runtime,
-                                        'origin': 'Native MSYS2 MinGW64 toolchain; licenses/runtime contains its notices'}
+                                        'origin': 'Native MSYS2 MinGW64 toolchain; licenses/ contains its notices'}
         provenance_path.write_text(json.dumps(provenance, indent=2) + '\n', encoding='utf-8')
 
 
@@ -123,9 +123,19 @@ def validate_vendor(vendor, target):
     sources = provenance.get('corresponding_sources', {})
     if not isinstance(sources, dict) or any(not public_url(sources.get(name, '')) for name in ('ffmpeg', 'x264', 'x265')):
         raise ValueError('Missing exact corresponding source downloads')
-    for name in ('FFmpeg.txt', 'x264.txt', 'x265.txt', 'Python.txt', 'Tcl.txt', 'Tk.txt'):
+    required_licenses = [
+        'FFmpeg.txt', 'x264.txt', 'x265.txt', 'freetype.txt', 'harfbuzz.txt',
+        'zlib.txt', 'Python.txt', 'Tcl.txt', 'Tk.txt',
+    ]
+    if target == 'windows-x64':
+        required_licenses.extend(('nvcodec.txt', 'amf.txt', 'vpl.txt'))
+    for name in required_licenses:
         if not (vendor / 'licenses' / name).is_file() or (vendor / 'licenses' / name).stat().st_size < 100:
             raise ValueError(f'Missing license: {name}')
+    if target == 'windows-x64':
+        mingw_licenses = sorted((vendor / 'licenses').glob('mingw-runtime-*.txt'))
+        if not mingw_licenses or any(path.stat().st_size == 0 for path in mingw_licenses):
+            raise ValueError('Missing license: mingw-runtime-*.txt')
     hashes = provenance.get('binaries', {})
     actual = {p.name for p in (vendor / 'bin').iterdir()}
     suffix = '.exe' if target == 'windows-x64' else ''
@@ -133,6 +143,9 @@ def validate_vendor(vendor, target):
     allowed = tools | (WINDOWS_RUNTIME_DLLS if target == 'windows-x64' else set())
     if not tools <= actual or not actual <= allowed or set(hashes) != actual:
         raise ValueError('Vendor bin/ must contain the tools and only approved runtime DLLs')
+    if target == 'windows-x64' and (actual & WINDOWS_RUNTIME_DLLS):
+        if not provenance.get('windows_runtime', {}).get('gcc_version'):
+            raise ValueError('Vendor windows_runtime metadata is missing gcc_version')
     for name in sorted(actual):
         path = vendor / 'bin' / name
         if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != hashes[name]:
@@ -147,12 +160,15 @@ def validate_vendor(vendor, target):
         else:
             import pefile
             pe = pefile.PE(str(path))
-            if pe.FILE_HEADER.Machine != 0x8664:
-                raise ValueError('FFmpeg must be Windows x64')
-            for entry in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', []) + getattr(pe, 'DIRECTORY_ENTRY_DELAY_IMPORT', []):
-                dll = entry.dll.decode('ascii').lower()
-                if not system_dll(dll) and dll not in actual & WINDOWS_RUNTIME_DLLS:
-                    raise ValueError(f'Non-system FFmpeg dependency: {dll}')
+            try:
+                if pe.FILE_HEADER.Machine != 0x8664:
+                    raise ValueError('FFmpeg must be Windows x64')
+                for entry in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', []) + getattr(pe, 'DIRECTORY_ENTRY_DELAY_IMPORT', []):
+                    dll = entry.dll.decode('ascii').lower()
+                    if not system_dll(dll) and dll not in actual & WINDOWS_RUNTIME_DLLS:
+                        raise ValueError(f'Non-system FFmpeg dependency: {dll}')
+            finally:
+                pe.close()
     ffmpeg = str(vendor / 'bin' / ('ffmpeg' + suffix))
     configuration = run(ffmpeg, '-buildconf', capture_output=True, text=True)
     conf = configuration.stdout + configuration.stderr
@@ -187,14 +203,14 @@ def main():
     if tkinter.TkVersion != 8.6 or version('tkinterdnd2') != '0.4.3':
         parser.error('Desktop drag/drop requires Tcl/Tk 8.6 and tkinterdnd2 0.4.3')
     vendor = args.vendor_dir.resolve()
-    if args.target == 'windows-x64':
-        bundle_windows_runtime(vendor, Path(os.environ.get('ARV_MSYS_ROOT', 'C:/msys64')))
     provenance = validate_vendor(vendor, args.target)
     staging = ROOT / 'build' / 'desktop'
     write_icons(staging)
     from importlib.metadata import distribution
     runtime_licenses = staging / 'runtime-licenses'
-    runtime_licenses.mkdir(exist_ok=True)
+    if runtime_licenses.exists():
+        shutil.rmtree(runtime_licenses)
+    runtime_licenses.mkdir(parents=True)
     for package in ('certifi', 'pyinstaller', 'tkinterdnd2'):
         dist = distribution(package)
         licenses = [file for file in (dist.files or []) if file.name.upper().startswith(('LICENSE', 'COPYING'))]
@@ -203,16 +219,6 @@ def main():
         for index, file in enumerate(licenses):
             shutil.copyfile(dist.locate_file(file), runtime_licenses / f'{package}-{index}.txt')
     shutil.copyfile(ROOT / "packaging/licenses/tkdnd.txt", runtime_licenses / "tkdnd.txt")
-    if args.target == 'windows-x64':
-        msys_root = Path(os.environ.get('ARV_MSYS_ROOT', 'C:/msys64'))
-        toolchain_licenses = msys_root / 'mingw64' / 'share' / 'licenses'
-        selected = [p for p in toolchain_licenses.rglob('*') if p.is_file() and
-                    any(word in str(p.relative_to(toolchain_licenses)).lower()
-                        for word in ('gcc', 'mingw', 'pthread', 'crt', 'headers'))]
-        if not selected:
-            raise RuntimeError('Missing MinGW static runtime licenses')
-        for index, path in enumerate(sorted(selected)):
-            shutil.copyfile(path, runtime_licenses / f'mingw-runtime-{index}.txt')
     revision = run('git', 'rev-parse', 'HEAD', capture_output=True, text=True).stdout.strip()
     info = {'version': __version__, 'target': args.target, 'commit': revision,
             'python': sys.version, 'vendor': provenance,
@@ -238,9 +244,12 @@ def main():
         if dmg_source.exists():
             shutil.rmtree(dmg_source)
         dmg_source.mkdir()
-        shutil.copytree(app, dmg_source / app.name, symlinks=True)
-        (dmg_source / 'Applications').symlink_to('/Applications')
-        create_dmg(dmg_source, artifact)
+        try:
+            shutil.copytree(app, dmg_source / app.name, symlinks=True)
+            (dmg_source / 'Applications').symlink_to('/Applications')
+            create_dmg(dmg_source, artifact)
+        finally:
+            shutil.rmtree(dmg_source, ignore_errors=True)
     else:
         run(args.iscc, f'/DAppVersion={__version__}', f'/DBuildRoot={app.parent}', f'/DOutputRoot={output}', str(ROOT / 'packaging' / 'windows.iss'))
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()

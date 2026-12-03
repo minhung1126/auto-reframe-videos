@@ -14,11 +14,8 @@ from pathlib import Path
 try:
     import tkinter as tk
     from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
-except ImportError as exc:  # pragma: no cover - depends on the Python distribution
-    raise SystemExit(
-        "此 Python 未包含 Tkinter。Windows 請重新安裝含 Tcl/Tk 的 Python；"
-        "macOS 請安裝 python.org 版本或對應的 tkinter 套件。"
-    ) from exc
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = filedialog = tkfont = messagebox = scrolledtext = ttk = None
 
 from auto_reframe_core.compress import CompressConfig, VideoCompressor
 from auto_reframe_core.reframe import ReframeConfig, VideoReframer
@@ -41,6 +38,7 @@ from auto_reframe_core.watermark import (
     WATERMARK_POSITIONS,
 )
 from auto_reframe_core.config_store import (
+    ConfigMigrationError,
     ConfigStoreError,
     ConfigSession,
     clear_config,
@@ -81,7 +79,14 @@ from auto_reframe_core.gui_activity_view import ActivityView
 from auto_reframe_core.gui_job_view import JobView
 from auto_reframe_core.gui_results_view import ResultsView
 from auto_reframe_core.gui_dialogs import (OutputConflictDialog, build_job_confirmation_message, build_output_conflict_message, format_video_event_log)
-from auto_reframe_core.gui_style import (calculate_responsive_window_geometry, copy_text_to_clipboard, choose_cjk_editor_font_family, build_cjk_editor_font, ScrollableTab)
+from auto_reframe_core.gui_style import (
+    calculate_responsive_window_geometry,
+    copy_text_to_clipboard,
+    choose_cjk_editor_font_family,
+    build_cjk_editor_font,
+    require_tkinter,
+    ScrollableTab,
+)
 from auto_reframe_core.gui_constants import (CJK_EDITOR_FONT_CANDIDATES, CONFIG_EXAMPLE_PATH, CONFIG_PATH, CREDIT_SYMBOL, MODE_KEYS_BY_LABEL, MODE_LABELS, OUTPUT_CONFLICT_CANCEL, OUTPUT_CONFLICT_DELETE, OUTPUT_CONFLICT_LABELS, OUTPUT_CONFLICT_OVERWRITE, OUTPUT_CONFLICT_SKIP, SCRIPT_DIR, UPDATE_ERROR_PATH, VIDEO_EXTENSIONS, WATERMARK_DIR)
 
 from auto_reframe_core.version import __version__
@@ -104,11 +109,22 @@ def load_effective_settings(*, store=None, migrate=True):
                                     legacy_paths=legacy_config_paths() if migrate else (), store=store)
 
 
+class StartupAborted(RuntimeError):
+    """Raised when the user declines automatic startup recovery."""
+
+
 class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsView, UpdateView, ActivityView, JobView):
-    def __init__(self, root: tk.Tk, *, data_root=None):
+    def __init__(self, root, *, data_root=None):
+        require_tkinter()
         self.root = root
-        self.watermark_dir = Path(data_root) / "watermark" if data_root is not None else WATERMARK_DIR
-        self.config_path = Path(data_root) / "config.json" if data_root is not None else CONFIG_PATH
+        self.data_root = Path(data_root) if data_root is not None else None
+        self.watermark_dir = self.data_root / "watermark" if self.data_root is not None else WATERMARK_DIR
+        self.config_path = self.data_root / "config.json" if self.data_root is not None else CONFIG_PATH
+        self.update_error_path = (
+            self.data_root / "logs" / "update-error.log"
+            if self.data_root is not None
+            else UPDATE_ERROR_PATH
+        )
         self.resource_dir = SCRIPT_DIR
         self.root.title(f"Auto Reframe Videos v{__version__}")
         window_width, window_height, min_width, min_height = (
@@ -123,10 +139,14 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
         self.editor_font = build_cjk_editor_font(self.root)
 
         self.event_queue = EventBuffer()
-        self.job_controller = JobController(self.event_queue.put)
+        self.job_controller = JobController(
+            self.event_queue.put,
+            log_dir=(self.data_root / "logs") if self.data_root is not None else None,
+        )
         self.batch_service = BatchService()
         self.last_result = None
         self.last_request = None
+        self.pending_request = None
         self.field_error_var = tk.StringVar(value="")
         self.worker = None
         self.running = False
@@ -143,7 +163,27 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
         ensure_runtime_directories((self.watermark_dir,))
         self.config_session = ConfigSession(self.config_path)
         try:
-            self.default_settings, self.settings = load_effective_settings(store=self.config_session, migrate=data_root is None)
+            self.default_settings, self.settings = load_effective_settings(
+                store=self.config_session, migrate=data_root is None
+            )
+        except ConfigMigrationError as error:
+            choice = messagebox.askyesnocancel(
+                "舊設定檔無法自動遷移",
+                f"{error}\n\n是：保留舊檔不動並以預設設定啟動。否：開啟舊檔查看。取消：結束程式。",
+                parent=self.root,
+            )
+            if choice is False:
+                if error.source_path is not None and error.source_path.exists():
+                    try:
+                        open_directory(error.source_path)
+                    except OSError:
+                        pass
+                raise StartupAborted(str(error)) from error
+            if choice is not True:
+                raise StartupAborted(str(error)) from error
+            self.default_settings, self.settings = load_effective_settings(
+                store=self.config_session, migrate=False
+            )
         except ConfigStoreError as error:
             if not self.config_path.is_file():
                 raise
@@ -152,9 +192,9 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
                 parent=self.root)
             if choice is False:
                 open_directory(self.config_path)
-                raise
+                raise StartupAborted(str(error)) from error
             if choice is not True:
-                raise
+                raise StartupAborted(str(error)) from error
             self.config_session.recover()
             self.default_settings, self.settings = load_effective_settings(store=self.config_session, migrate=False)
         self.targets = normalize_target_sets(self.settings)
@@ -171,7 +211,7 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
             if preferred_watermark in self.watermark_paths:
                 self.watermark_file_vars[mode].set(preferred_watermark)
         self._switch_mode()
-        for variable in (self.output_subfolder_var, self.ratio_var, self.font_path_var, self.font_color_var,
+        for variable in (self.output_subfolder_var, self.font_path_var, self.font_color_var,
                          self.top_font_size_var, self.bottom_font_size_var, self.text_margin_var,
                          self.top_spacing_var, self.bottom_spacing_var,
                          *self.watermark_enabled_vars.values(), *self.watermark_file_vars.values(),
@@ -196,6 +236,8 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
                     pass
         if getattr(self, "preview_service", None) is not None:
             self.preview_service.cancel(close=True)
+        if hasattr(self.event_queue, "close"):
+            self.event_queue.close()
         self.job_controller.cancel()
 
 
@@ -292,10 +334,14 @@ class AutoReframeGUI(PreviewView, ResultsView, FilesView, ModesView, SettingsVie
 
 
 def main():
+    require_tkinter()
     from auto_reframe_core.gui_style import create_gui_root
     root = create_gui_root()
     try:
         app = AutoReframeGUI(root)
+    except StartupAborted:
+        root.destroy()
+        return
     except (ConfigStoreError, OSError, ValueError) as exc:
         messagebox.showerror("無法啟動", str(exc), parent=root)
         root.destroy()

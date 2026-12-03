@@ -14,10 +14,13 @@ from auto_reframe_core.gui_options import (
     list_watermark_pngs,
     parse_ratio,
 )
-from auto_reframe_core.gui_settings import normalize_target_sets
+from auto_reframe_core.gui_settings import normalize_target_sets, resolve_font_path
 from auto_reframe_core.runtime_paths import is_frozen
-import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, scrolledtext, ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    tk = filedialog = messagebox = scrolledtext = ttk = None
 from auto_reframe_core.gui_constants import (
     CREDIT_SYMBOL,
     MODE_KEYS_BY_LABEL,
@@ -376,9 +379,12 @@ class ModesView:
         self.bottom_text.insert("1.0", str(bottom_text))
 
     def _browse_font(self):
+        current_font = resolve_font_path(
+            self.font_path_var.get(), getattr(self, "resource_dir", Path("."))
+        )
         selected = filedialog.askopenfilename(
             title="選擇字型",
-            initialdir=str(Path(self.font_path_var.get()).parent),
+            initialdir=str(current_font.parent),
             filetypes=(("TrueType / OpenType", "*.ttf *.otf"), ("所有檔案", "*.*")),
         )
         if selected:
@@ -401,6 +407,8 @@ class ModesView:
         target.insert("insert", CREDIT_SYMBOL)
         target.focus_set()
         self.status_var.set("已插入 ©")
+        if hasattr(self, "_schedule_preview"):
+            self._schedule_preview()
 
     def _mode_key(self):
         return MODE_KEYS_BY_LABEL[self.mode_var.get()]
@@ -411,12 +419,16 @@ class ModesView:
             if selected_tab == str(tab):
                 self.mode_var.set(MODE_LABELS[mode])
                 self._refresh_targets(mode)
+                if hasattr(self, "_sync_preview_targets"):
+                    self._sync_preview_targets(schedule=True)
                 return
 
     def _switch_mode(self):
         mode = self._mode_key()
         self.notebook.select(self.mode_tabs[mode])
         self._refresh_targets(mode)
+        if hasattr(self, "_sync_preview_targets"):
+            self._sync_preview_targets(schedule=True)
 
     def _refresh_targets(self, mode=None):
         mode = mode or self._mode_key()
@@ -438,6 +450,8 @@ class ModesView:
                     CODEC_LABELS[target["vcodec"]],
                 ),
             )
+        if mode == self._mode_key() and hasattr(self, "_sync_preview_targets"):
+            self._sync_preview_targets(schedule=True)
 
     def _add_target(self, mode):
         resolution = RESOLUTION_KEYS_BY_LABEL[self.resolution_vars[mode].get()]
@@ -445,8 +459,11 @@ class ModesView:
         if mode == "reframe":
             try:
                 ratio = parse_ratio(self.ratio_var.get())
-                if ratio[0] / ratio[1] < 9 / 16:
-                    raise ValueError("中央影片比例不可比最終 9:16 畫布更窄高。")
+                final_ratio = tuple(self.settings.get("final_ratio", (9, 16)))
+                if ratio[0] * final_ratio[1] < final_ratio[0] * ratio[1]:
+                    raise ValueError(
+                        f"中央影片比例不可比最終 {final_ratio[0]}:{final_ratio[1]} 畫布更窄高。"
+                    )
             except ValueError as exc:
                 messagebox.showerror("比例無效", str(exc), parent=self.root)
                 return

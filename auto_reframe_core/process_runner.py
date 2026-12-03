@@ -153,6 +153,7 @@ class ProcessRunner:
         progress=None,
         *,
         status=None,
+        on_resume=None,
         debug_path=None,
         stall_after=30,
     ):
@@ -161,7 +162,13 @@ class ProcessRunner:
         command = list(command)
         if Path(command[0]).stem.lower() == "ffmpeg":
             command[1:1] = ["-nostdin", "-nostats", "-progress", "pipe:1"]
-        debug = Path(debug_path).open("w", encoding="utf-8") if debug_path else None
+        debug = None
+        if debug_path:
+            debug_file = Path(debug_path)
+            debug_file.parent.mkdir(parents=True, exist_ok=True)
+            debug = debug_file.open("a", encoding="utf-8")
+            debug.write(f"--- FFmpeg run {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+            debug.flush()
         try:
             process = subprocess.Popen(
                 command,
@@ -238,7 +245,9 @@ class ProcessRunner:
                     continue
                 if stalled:
                     stalled = False
-                    if status:
+                    if on_resume is not None:
+                        on_resume("已恢復處理進度")
+                    elif status:
                         status("已恢復處理進度")
                 key, _, value = line.partition("=")
                 if key in {"out_time_us", "out_time_ms"}:

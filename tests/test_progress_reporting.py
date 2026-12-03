@@ -9,10 +9,8 @@ import sys
 from threading import Lock
 import unittest
 
-from auto_reframe_core.gui import (
-    calculate_responsive_window_geometry,
-    format_video_event_log,
-)
+from auto_reframe_core.gui_dialogs import format_video_event_log
+from auto_reframe_core.gui_style import calculate_responsive_window_geometry
 from auto_reframe_core.video_utils import (
     VideoProgressEvent,
     run_ffmpeg_with_progress,

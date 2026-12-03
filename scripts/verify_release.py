@@ -70,6 +70,12 @@ def verify_release(version: str, dist_dir: Path) -> None:
                 )
         if not (staged.staged_root / "auto_reframe_core" / "updater.py").is_file():
             raise RuntimeError("Release archive does not contain the updater.")
+        if not (staged.staged_root / "LICENSE").is_file():
+            raise RuntimeError("Release archive does not contain the root LICENSE.")
+        if not (staged.staged_root / "THIRD_PARTY_NOTICES.md").is_file():
+            raise RuntimeError("Release archive does not contain THIRD_PARTY_NOTICES.md.")
+        if not (staged.staged_root / "fonts" / "NotoSerifTC.ttf").is_file():
+            raise RuntimeError("Release archive does not contain the bundled font.")
         if not (staged.staged_root / "fonts" / "LICENSE").is_file():
             raise RuntimeError("Release archive does not contain the font license.")
         if (staged.staged_root / "watermark").exists():

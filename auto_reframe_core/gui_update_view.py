@@ -21,7 +21,10 @@ from auto_reframe_core.runtime_paths import is_frozen
 from auto_reframe_core.job_controller import JobState
 from auto_reframe_core.version import __version__
 from auto_reframe_core.platform_profile import open_directory
-from tkinter import messagebox, scrolledtext, ttk
+try:
+    from tkinter import messagebox, scrolledtext, ttk
+except ImportError:  # pragma: no cover - depends on the Python distribution
+    messagebox = scrolledtext = ttk = None
 from auto_reframe_core.gui_constants import CONFIG_PATH, SCRIPT_DIR, UPDATE_ERROR_PATH
 
 
@@ -134,11 +137,12 @@ class UpdateView:
         self.release_notes.configure(state="disabled")
 
     def _show_pending_update_error(self):
-        if not UPDATE_ERROR_PATH.is_file():
+        error_path = getattr(self, "update_error_path", UPDATE_ERROR_PATH)
+        if not error_path.is_file():
             return
         try:
-            error = UPDATE_ERROR_PATH.read_text(encoding="utf-8")[:16000].strip()
-            UPDATE_ERROR_PATH.unlink()
+            error = error_path.read_text(encoding="utf-8")[:16000].strip()
+            error_path.unlink()
         except (OSError, UnicodeError) as exc:
             error = f"無法讀取更新錯誤紀錄: {exc}"
         if error:
@@ -197,8 +201,8 @@ class UpdateView:
     def _finish_update_check(self, info):
         self._complete_controller()
         self.update_busy = False
-        self._set_footer_buttons("normal")
         self.update_info = info
+        self._set_footer_buttons("normal")
         self.check_update_button.configure(state="normal")
         immutable_text = "不可變 Release" if info.immutable else "一般 Release"
         if info.available:
@@ -253,7 +257,7 @@ class UpdateView:
                 return
             messagebox.showinfo(
                 "手動升級",
-                "下載後請關閉程式，再安裝新版。設定與影片工作區會保留。",
+                "下載後請關閉程式，再安裝新版。設定與浮水印等使用者資料會保留。",
                 parent=self.root,
             )
             return
@@ -285,10 +289,7 @@ class UpdateView:
         if not confirmed:
             return
         try:
-            settings = self._collect_settings()
-            self._save_config(settings)
-            self.settings = deepcopy(settings)
-            self.watermark_settings = normalize_watermark_settings(self.settings)
+            self.save_settings_for_upgrade()
         except (ConfigStoreError, OSError, ValueError) as exc:
             messagebox.showerror(
                 "無法在更新前儲存設定",
@@ -325,6 +326,7 @@ class UpdateView:
             self._emit_job("update_staged", staged)
 
     def _finish_update_staged(self, staged):
+        self._complete_controller()
         messagebox.showinfo(
             "更新已準備完成",
             "程式將關閉、安裝已驗證的更新，然後自動重新啟動。",
@@ -341,10 +343,12 @@ class UpdateView:
                 SCRIPT_DIR,
                 restart_command,
                 parent_pid=os.getpid(),
+                error_log_path=getattr(self, "update_error_path", UPDATE_ERROR_PATH),
             )
         except UpdateError as exc:
             self._finish_update_install_error(str(exc))
             return
+        self.update_busy = False
         self.installing_update = True
         self.update_status_var.set("更新安裝程式已啟動，正在關閉…")
         self.status_var.set("即將安裝更新並重新啟動")

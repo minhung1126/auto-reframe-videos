@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import math
+from pathlib import Path
 
 from auto_reframe_core.config_store import ConfigStoreError, load_config
 from auto_reframe_core.gui_options import CODEC_LABELS, RESOLUTION_LABELS
@@ -218,6 +219,37 @@ def normalize_gui_settings(settings: dict, *, validation_mode=None) -> dict:
     return normalized
 
 
+def resolve_font_path(value, resource_dir) -> Path:
+    font_path = Path(str(value)).expanduser()
+    if not font_path.is_absolute():
+        font_path = Path(resource_dir) / font_path
+    return font_path
+
+
+def merge_settings_overlay(defaults: dict, saved: dict) -> dict:
+    """Overlay saved settings while retaining per-mode target and watermark defaults."""
+    merged = deepcopy(defaults)
+    if not isinstance(saved, dict):
+        return merged
+    for key, value in saved.items():
+        if key == "targets" and isinstance(merged.get("targets"), dict) and isinstance(value, dict):
+            targets = deepcopy(merged["targets"])
+            for mode, entries in value.items():
+                targets[mode] = deepcopy(entries)
+            merged["targets"] = targets
+        elif key == "watermarks" and isinstance(merged.get("watermarks"), dict) and isinstance(value, dict):
+            watermarks = deepcopy(merged["watermarks"])
+            for mode, entry in value.items():
+                if isinstance(watermarks.get(mode), dict) and isinstance(entry, dict):
+                    watermarks[mode].update(deepcopy(entry))
+                else:
+                    watermarks[mode] = deepcopy(entry)
+            merged["watermarks"] = watermarks
+        else:
+            merged[key] = deepcopy(value)
+    return merged
+
+
 def load_effective_settings(example_path, config_path, *, legacy_paths=(), store=None):
     """Keep the complete committed example as the sole default source."""
     defaults = load_config(example_path)
@@ -227,8 +259,6 @@ def load_effective_settings(example_path, config_path, *, legacy_paths=(), store
     if legacy_paths:
         from auto_reframe_core.config_migration import migrate_config
         migrate_config(config_path, legacy_paths, defaults, normalize_gui_settings)
-    effective = deepcopy(defaults)
     saved = store.load() if store is not None else load_config(config_path)
-    if saved:
-        effective.update(saved)
+    effective = merge_settings_overlay(defaults, saved) if saved else deepcopy(defaults)
     return defaults, normalize_gui_settings(effective)

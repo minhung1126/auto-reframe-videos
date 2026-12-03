@@ -5,6 +5,7 @@ Auto Reframe Video — 橫轉直影片工具 (v2.0 - H.265)
 優化項目：H.265 (HEVC) 高效壓縮、平行處理、單次解碼多路輸出、避免重複讀檔、即時運算進度條、物件導向重構
 """
 
+from hashlib import sha256
 import sys
 from pathlib import Path
 from auto_reframe_core.runtime_paths import resource_root, tool_path, logs_root
@@ -216,8 +217,14 @@ class VideoReframer:
         return int(round(font_size * extra_spacing))
 
     def _text_layout_config(self) -> TextLayoutConfig:
+        font_candidate = Path(self.config.font_path).expanduser()
+        resolved_font = (
+            font_candidate
+            if font_candidate.is_absolute()
+            else (self.script_dir / font_candidate)
+        )
         layout = TextLayoutConfig(
-            font_path=self._escape_filter_path(self.script_dir / self.config.font_path),
+            font_path=self._escape_filter_path(resolved_font),
             font_color=self.config.font_color,
             text_margin=self.config.text_margin,
             top_font_size=self.config.top_font_size,
@@ -312,7 +319,8 @@ class VideoReframer:
 
             debug_log_path = None
             if self.config.debug:
-                debug_log_path = logs_root() / f"ffmpeg_debug_{file_path.stem}_{rt_w}x{rt_h}.log"
+                source_hash = sha256(str(file_path.resolve()).encode("utf-8", errors="replace")).hexdigest()[:8]
+                debug_log_path = logs_root() / f"ffmpeg_debug_{file_path.stem}_{source_hash}_{rt_w}x{rt_h}.log"
 
             attempts = self._ffmpeg_attempts(file_path, dims, plan.active_maps, info)
             success = execute_output_plan(

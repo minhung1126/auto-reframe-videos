@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -283,6 +284,81 @@ class ArchiveStagingTests(unittest.TestCase):
             symlink_work.mkdir()
             with self.assertRaisesRegex(UpdateError, "符號連結"):
                 stage_update(symlink_archive, make_info(payload), symlink_work)
+
+    def test_stage_rejects_malformed_zip_paths_unsupported_compression_and_size_spoof(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def make_bad_zip(filename, *, compress_type=zipfile.ZIP_DEFLATED):
+                archive = root / f"{len(list(root.glob('*.zip')))}.zip"
+                write_update_archive(
+                    archive,
+                    "2.4.0",
+                    [("auto_reframe_core/__main__.py", b"safe", 0o644)],
+                )
+                with zipfile.ZipFile(archive, "a") as bundle:
+                    entry = zipfile.ZipInfo("auto-reframe-videos-v2.4.0/" + filename)
+                    entry.compress_type = compress_type
+                    bundle.writestr(entry, b"bad")
+                return archive
+
+            for filename in (
+                "auto_reframe_core//bad.py",
+                "auto_reframe_core/dir_as_file/",
+                "auto_reframe_core\\bad.py",
+            ):
+                archive = make_bad_zip(filename)
+                work = root / f"work-{archive.stem}"
+                work.mkdir()
+                with self.subTest(filename=filename), self.assertRaises(UpdateError):
+                    stage_update(archive, make_info(archive.read_bytes()), work)
+
+            # Simulate Windows ZipInfo normalizing '\\' in filename while keeping orig_filename.
+            orig_archive = make_bad_zip("auto_reframe_core/ok.py")
+            orig_work = root / "work-orig-mismatch"
+            orig_work.mkdir()
+            real_infolist = zipfile.ZipFile.infolist
+
+            def simulated_windows_infolist(self_zip):
+                items = real_infolist(self_zip)
+                items[-1].orig_filename = "auto-reframe-videos-v2.4.0/auto_reframe_core\\ok.py"
+                return items
+
+            with patch.object(zipfile.ZipFile, "infolist", simulated_windows_infolist):
+                with self.assertRaisesRegex(UpdateError, "不安全路徑"):
+                    stage_update(orig_archive, make_info(orig_archive.read_bytes()), orig_work)
+
+            bzip_archive = make_bad_zip("auto_reframe_core/bzip.py", compress_type=zipfile.ZIP_BZIP2)
+            work_bzip = root / "work-bzip"
+            work_bzip.mkdir()
+            with self.assertRaisesRegex(UpdateError, "壓縮格式"):
+                stage_update(bzip_archive, make_info(bzip_archive.read_bytes()), work_bzip)
+
+            spoof_archive = root / "spoof.zip"
+            write_update_archive(
+                spoof_archive,
+                "2.4.0",
+                [("auto_reframe_core/__main__.py", b"actual-bytes", 0o644)],
+            )
+            work_spoof = root / "work-spoof"
+            work_spoof.mkdir()
+            original_open = zipfile.ZipFile.open
+
+            class SpoofedStream(BytesIO):
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    self.close()
+
+            def open_spoof(self_zip, name, *args, **kwargs):
+                if getattr(name, "filename", name) == "auto-reframe-videos-v2.4.0/auto_reframe_core/__main__.py":
+                    return SpoofedStream(b"actual-bytes-too-long")
+                return original_open(self_zip, name, *args, **kwargs)
+
+            with patch.object(zipfile.ZipFile, "open", open_spoof):
+                with self.assertRaisesRegex(UpdateError, "大小不符"):
+                    stage_update(spoof_archive, make_info(spoof_archive.read_bytes()), work_spoof)
 
 
 class InstallerTests(unittest.TestCase):
@@ -608,6 +684,217 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(unrelated.exists())
         finally:
             shutil.rmtree(unrelated, ignore_errors=True)
+
+    def test_launch_installer_and_run_plan_error_log_isolation_and_cleanup(self):
+        import subprocess
+        import sys
+        from auto_reframe_core.updater import StagedUpdate, launch_installer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "install"
+            root.mkdir()
+            write_installed_manifest(
+                root, "2.3.0", [("auto_reframe_core/__main__.py", b"old", 0o644)]
+            )
+            error_log = Path(directory).resolve() / "user-logs" / "nested" / "update-error.log"
+            run_index = [0]
+            restart_script = (
+                "import os, pathlib, sys, tempfile; "
+                "os.chdir(tempfile.gettempdir()); "
+                "p = pathlib.Path(sys.argv[1]); "
+                "tmp = p.with_suffix('.tmp'); "
+                "tmp.write_text(str(os.getpid()), encoding='utf-8'); "
+                "os.replace(tmp, p)"
+            )
+
+            def run_e2e(staged_files, modify_installed=False):
+                run_index[0] += 1
+                marker = Path(directory).resolve() / f"restarted-{run_index[0]}.pid"
+                work_dir = Path(tempfile.mkdtemp(prefix="auto-reframe-update-")).resolve()
+                staged_root = work_dir / "staged"
+                staged_root.mkdir()
+                write_installed_manifest(staged_root, "2.4.0", staged_files)
+                if modify_installed:
+                    (root / "auto_reframe_core/__main__.py").write_bytes(b"user-edited")
+                staged = StagedUpdate(
+                    info=make_info(b"x", current="2.3.0", latest="2.4.0"),
+                    work_dir=work_dir,
+                    staged_root=staged_root,
+                    manifest_path=staged_root / MANIFEST_NAME,
+                )
+                with patch("auto_reframe_core.updater.subprocess.Popen") as popen:
+                    launch_installer(
+                        staged,
+                        root,
+                        [sys.executable, "-c", restart_script, str(marker)],
+                        parent_pid=99999999,
+                        error_log_path=error_log,
+                    )
+                    cmd = popen.call_args.args[0]
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                deadline = time.monotonic() + 10.0
+                while not marker.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(
+                    marker.is_file(),
+                    f"Restarted child did not create marker {marker}: stdout={result.stdout!r} stderr={result.stderr!r}",
+                )
+                restarted_pid = int(marker.read_text(encoding="utf-8").strip())
+                while update_installer._process_running(restarted_pid) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertFalse(
+                    update_installer._process_running(restarted_pid),
+                    f"Restarted child pid {restarted_pid} did not exit within timeout",
+                )
+                return result.returncode, work_dir
+
+            code, fail_work = run_e2e(
+                [("auto_reframe_core/__main__.py", b"new", 0o644)],
+                modify_installed=True,
+            )
+            self.assertNotEqual(code, 0)
+            self.assertFalse(fail_work.exists())
+            self.assertFalse((root / "update-error.log").exists())
+            self.assertTrue(error_log.is_file())
+            self.assertIn("Locally modified", error_log.read_text(encoding="utf-8"))
+
+            write_installed_manifest(
+                root, "2.3.0", [("auto_reframe_core/__main__.py", b"old", 0o644)]
+            )
+            code, ok_work = run_e2e([("auto_reframe_core/__main__.py", b"new", 0o644)])
+            self.assertEqual(code, 0)
+            self.assertFalse(ok_work.exists())
+            self.assertFalse(error_log.exists())
+            self.assertEqual((root / "auto_reframe_core/__main__.py").read_bytes(), b"new")
+
+    def test_windows_process_running_declares_argtypes_and_handles_access_denied(self):
+        import ctypes
+        from unittest.mock import MagicMock
+
+        fake_kernel32 = MagicMock()
+        last_error = {"value": 0}
+        fake_kernel32.OpenProcess.side_effect = [0, 0, 0x1_0000_0004]
+        fake_kernel32.WaitForSingleObject.return_value = 0x00000102
+        errors = iter([5, 87, 0])
+
+        with (
+            patch.object(update_installer.os, "name", "nt"),
+            patch.object(ctypes, "WinDLL", return_value=fake_kernel32, create=True),
+            patch.object(ctypes, "set_last_error", side_effect=lambda val: last_error.update(value=val), create=True),
+            patch.object(ctypes, "get_last_error", side_effect=lambda: next(errors), create=True),
+        ):
+            self.assertTrue(update_installer._process_running(1234))
+            self.assertFalse(update_installer._process_running(1234))
+            self.assertTrue(update_installer._process_running(1234))
+
+        self.assertEqual(
+            fake_kernel32.OpenProcess.argtypes,
+            [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32],
+        )
+        self.assertIs(fake_kernel32.OpenProcess.restype, ctypes.c_void_p)
+        self.assertEqual(
+            fake_kernel32.WaitForSingleObject.argtypes,
+            [ctypes.c_void_p, ctypes.c_uint32],
+        )
+        self.assertIs(fake_kernel32.WaitForSingleObject.restype, ctypes.c_uint32)
+        self.assertEqual(fake_kernel32.CloseHandle.argtypes, [ctypes.c_void_p])
+        self.assertIs(fake_kernel32.CloseHandle.restype, ctypes.c_int)
+        fake_kernel32.CloseHandle.assert_called_once_with(0x1_0000_0004)
+
+    def test_apply_update_pairs_case_and_unicode_renames_and_rolls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "app"
+            staged = Path(directory).resolve() / "staged"
+            root.mkdir()
+            staged.mkdir()
+            old_files = [
+                ("auto_reframe_core/__main__.py", b"old entry", 0o644),
+                ("Module_A.py", b"old a", 0o644),
+                ("Cafe\u0301.py", b"old cafe", 0o644),
+            ]
+            write_installed_manifest(root, "2.3.0", old_files)
+            new_files = [
+                ("auto_reframe_core/__main__.py", b"new entry", 0o644),
+                ("module_a.py", b"new a", 0o644),
+                ("Caf\u00e9.py", b"new cafe", 0o644),
+            ]
+            write_installed_manifest(staged, "2.4.0", new_files)
+            update_installer.apply_update(root, staged, staged / MANIFEST_NAME, "2.4.0")
+            self.assertEqual((root / "module_a.py").read_bytes(), b"new a")
+            self.assertEqual((root / "Caf\u00e9.py").read_bytes(), b"new cafe")
+            self.assertEqual((root / "auto_reframe_core/__main__.py").read_bytes(), b"new entry")
+
+            # Now test rollback when manifest commit fails after a case rename.
+            staged2 = Path(directory).resolve() / "staged2"
+            staged2.mkdir()
+            write_installed_manifest(
+                staged2,
+                "2.5.0",
+                [
+                    ("auto_reframe_core/__main__.py", b"v5 entry", 0o644),
+                    ("MODULE_A.py", b"v5 a", 0o644),
+                    ("Caf\u00e9.py", b"v5 cafe", 0o644),
+                ],
+            )
+            original_replace = update_installer.os.replace
+
+            def fail_manifest(src, dst):
+                if Path(dst) == root / MANIFEST_NAME:
+                    raise OSError("manifest failure")
+                return original_replace(src, dst)
+
+            with patch("auto_reframe_core.update_installer.os.replace", side_effect=fail_manifest):
+                with self.assertRaisesRegex(OSError, "manifest failure"):
+                    update_installer.apply_update(root, staged2, staged2 / MANIFEST_NAME, "2.5.0")
+            self.assertEqual((root / "module_a.py").read_bytes(), b"new a")
+            self.assertEqual((root / "auto_reframe_core/__main__.py").read_bytes(), b"new entry")
+
+    def test_copy_into_place_unlinks_symlink_tmp_and_retries_sharing_violation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.py"
+            target = root / "target.py"
+            outside = root / "outside.txt"
+            source.write_bytes(b"new-content")
+            outside.write_bytes(b"untouched")
+            tmp_symlink = target.with_name(target.name + ".update-tmp")
+            tmp_symlink.symlink_to(outside)
+
+            original_replace = update_installer.os.replace
+            calls = {"count": 0}
+
+            def sharing_once(src, dst):
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    err = PermissionError("sharing violation")
+                    err.winerror = 32
+                    raise err
+                return original_replace(src, dst)
+
+            with (
+                patch("auto_reframe_core.update_installer.os.replace", side_effect=sharing_once),
+                patch("auto_reframe_core.update_installer.time.sleep"),
+            ):
+                update_installer._copy_into_place(source, target, 0o644)
+
+            self.assertEqual(calls["count"], 2)
+            self.assertEqual(target.read_bytes(), b"new-content")
+            self.assertEqual(outside.read_bytes(), b"untouched")
+
+    def test_prepare_update_refuses_locally_modified_files_before_downloading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_installed_manifest(
+                root, "2.3.0", [("auto_reframe_core/__main__.py", b"original", 0o644)]
+            )
+            (root / "auto_reframe_core/__main__.py").write_bytes(b"modified locally")
+            info = make_info(b"archive", current="2.3.0", latest="2.4.0")
+            from auto_reframe_core.updater import prepare_update
+
+            with patch("auto_reframe_core.updater.download_update") as download:
+                with self.assertRaisesRegex(UpdateError, "本機修改"):
+                    prepare_update(info, root)
+                download.assert_not_called()
 
 
 if __name__ == "__main__":

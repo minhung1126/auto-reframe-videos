@@ -40,8 +40,12 @@ def _safe_relative_path(value: str) -> PurePosixPath:
         not value
         or len(value) > 1024
         or "\\" in value
-        or any(ord(char) < 32 for char in value)
+        or "//" in value
+        or value.startswith("/")
+        or value.endswith("/")
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
         or any(char in '<>:"|?*' for char in value)
+        or any(part in ("", ".", "..") for part in value.split("/"))
     ):
         raise InstallError(f"Unsafe update path: {value!r}")
     path = PurePosixPath(value)
@@ -152,16 +156,54 @@ def find_local_modifications(install_root: Path, old_manifest: Optional[dict]) -
     return changed
 
 
+def _default_error_log_path() -> Path:
+    app_name = "Auto Reframe Videos"
+    home = Path.home()
+    if sys.platform == "darwin":
+        return home / "Library" / "Logs" / app_name / "update-error.log"
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+        return local / app_name / "logs" / "update-error.log"
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+    return xdg / app_name / "logs" / "update-error.log"
+
+
+def _error_log_from_plan(plan: Optional[dict]) -> Path:
+    if isinstance(plan, dict):
+        value = plan.get("error_log_path")
+        if isinstance(value, str) and value.strip() and "\x00" not in value:
+            return Path(value).expanduser().resolve()
+    return _default_error_log_path()
+
+
+def _replace_with_retry(source: Path, target: Path) -> None:
+    for attempt in range(3):
+        try:
+            os.replace(str(source), str(target))
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {32, 33} or attempt == 2:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def _copy_into_place(source: Path, target: Path, mode: int) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".update-tmp")
     try:
-        shutil.copyfile(source, temporary)
+        if temporary.is_symlink():
+            temporary.unlink()
+        elif temporary.exists():
+            if temporary.is_dir():
+                raise InstallError(f"Temporary update path is a directory: {temporary}")
+            temporary.unlink(missing_ok=True)
+        with source.open("rb") as src, temporary.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
         try:
             temporary.chmod(mode & 0o777)
         except OSError:
             pass
-        os.replace(str(temporary), str(target))
+        _replace_with_retry(temporary, target)
     finally:
         try:
             temporary.unlink(missing_ok=True)
@@ -199,46 +241,80 @@ def apply_update(
             preview += ", ..."
         raise InstallError(f"Locally modified managed files: {preview}")
 
-    new_items = {item["path"]: item for item in new_manifest["files"]}
-    old_items = {item["path"]: item for item in old_manifest["files"]}
-    for name in set(new_items) - set(old_items):
+    new_by_key = {
+        _path_key(_safe_relative_path(item["path"])): item
+        for item in new_manifest["files"]
+    }
+    old_by_key = {
+        _path_key(_safe_relative_path(item["path"])): item
+        for item in old_manifest["files"]
+    }
+    for key in sorted(set(new_by_key) - set(old_by_key)):
+        name = new_by_key[key]["path"]
         if _confined_path(root, _safe_relative_path(name)).exists():
             raise InstallError(f"Unmanaged update path already exists: {name}")
-    touched = sorted(set(new_items) | set(old_items) | {MANIFEST_NAME})
+
     rollback_root = Path(tempfile.mkdtemp(prefix=".update-rollback-", dir=root))
-    existed = {}
+    backed_up_keys = {}
+    applied_keys = []
+    manifest_replaced = False
     try:
         try:
-            for name in touched:
-                relative = _safe_relative_path(name)
-                target = _confined_path(root, relative)
-                existed[name] = target.is_file()
-                if existed[name]:
-                    backup = rollback_root.joinpath(*relative.parts)
-                    backup.parent.mkdir(parents=True, exist_ok=True)
+            backup_index = 0
+            for key in sorted(old_by_key):
+                old_rel = _safe_relative_path(old_by_key[key]["path"])
+                target = _confined_path(root, old_rel)
+                if target.is_file():
+                    backup = rollback_root / f"{backup_index}.bak"
+                    backup_index += 1
                     shutil.copy2(target, backup)
+                    mode = target.stat().st_mode & 0o777
+                    backed_up_keys[key] = (old_rel, backup, mode)
+            manifest_backup = rollback_root / "manifest.bak"
+            shutil.copy2(current_manifest_path, manifest_backup)
+            manifest_mode = current_manifest_path.stat().st_mode & 0o777
 
-            for name, item in new_items.items():
-                relative = _safe_relative_path(name)
+            for key in sorted(new_by_key):
+                new_item = new_by_key[key]
+                new_rel = _safe_relative_path(new_item["path"])
+                old_item = old_by_key.get(key)
+                applied_keys.append(key)
+                if old_item is not None and old_item["path"] != new_item["path"]:
+                    old_rel = _safe_relative_path(old_item["path"])
+                    _confined_path(root, old_rel).unlink(missing_ok=True)
                 _copy_into_place(
-                    _confined_path(staged, relative),
-                    _confined_path(root, relative),
-                    item["mode"],
+                    _confined_path(staged, new_rel),
+                    _confined_path(root, new_rel),
+                    new_item["mode"],
                 )
-            for name in sorted(set(old_items) - set(new_items)):
-                relative = _safe_relative_path(name)
-                _confined_path(root, relative).unlink(missing_ok=True)
+            for key in sorted(set(old_by_key) - set(new_by_key)):
+                old_rel = _safe_relative_path(old_by_key[key]["path"])
+                _confined_path(root, old_rel).unlink(missing_ok=True)
+            manifest_replaced = True
             _copy_into_place(Path(manifest_path), current_manifest_path, 0o644)
         except BaseException:
-            for name in reversed(touched):
-                relative = _safe_relative_path(name)
-                target = _confined_path(root, relative)
-                backup = rollback_root.joinpath(*relative.parts)
+            for key in reversed(applied_keys):
+                new_item = new_by_key[key]
+                new_rel = _safe_relative_path(new_item["path"])
+                old_item = old_by_key.get(key)
                 try:
-                    if existed.get(name) and backup.is_file():
-                        _copy_into_place(backup, target, backup.stat().st_mode & 0o777)
-                    elif not existed.get(name):
-                        target.unlink(missing_ok=True)
+                    if old_item is None or old_item["path"] != new_item["path"]:
+                        _confined_path(root, new_rel).unlink(missing_ok=True)
+                    if key in backed_up_keys:
+                        old_rel, backup, mode = backed_up_keys[key]
+                        _copy_into_place(backup, _confined_path(root, old_rel), mode)
+                except OSError:
+                    pass
+            for key in sorted(set(old_by_key) - set(new_by_key), reverse=True):
+                if key in backed_up_keys:
+                    old_rel, backup, mode = backed_up_keys[key]
+                    try:
+                        _copy_into_place(backup, _confined_path(root, old_rel), mode)
+                    except OSError:
+                        pass
+            if manifest_replaced:
+                try:
+                    _copy_into_place(manifest_backup, current_manifest_path, manifest_mode)
                 except OSError:
                     pass
             raise
@@ -251,14 +327,26 @@ def _process_running(pid: int) -> bool:
         return False
     if os.name == "nt":
         synchronize = 0x00100000
-        handle = ctypes.windll.kernel32.OpenProcess(synchronize, False, pid)
+        wait_timeout = 0x00000102
+        error_access_denied = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        open_process.restype = ctypes.c_void_p
+        wait_for_single_object = kernel32.WaitForSingleObject
+        wait_for_single_object.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        wait_for_single_object.restype = ctypes.c_uint32
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+        ctypes.set_last_error(0)
+        handle = open_process(synchronize, 0, pid)
         if not handle:
-            return False
+            return ctypes.get_last_error() == error_access_denied
         try:
-            wait_timeout = 0x00000102
-            return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+            return wait_for_single_object(handle, 0) == wait_timeout
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            close_handle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -331,10 +419,12 @@ def run_plan(plan_path: Path) -> None:
     ):
         raise InstallError("Invalid restart command.")
     parent_pid = int(plan.get("parent_pid", 0))
+    error_log = _error_log_from_plan(plan)
     _wait_for_exit(parent_pid)
     apply_update(root, staged, manifest, version)
     try:
-        (root / "update-error.log").unlink(missing_ok=True)
+        if error_log.is_symlink() or error_log.is_file():
+            error_log.unlink()
     except OSError:
         pass
     _restart(command, root)
@@ -346,9 +436,11 @@ def main() -> int:
     args = parser.parse_args()
     restart_command = None
     restart_root = None
+    error_path = _default_error_log_path()
     exit_code = 1
     try:
         raw_plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        error_path = _error_log_from_plan(raw_plan)
         if isinstance(raw_plan, dict):
             candidate = raw_plan.get("restart_command")
             if isinstance(candidate, list) and candidate:
@@ -360,11 +452,7 @@ def main() -> int:
         exit_code = 0
     except BaseException as exc:
         try:
-            error_path = (
-                restart_root / "update-error.log"
-                if restart_root is not None
-                else args.plan.parent / "update-error.log"
-            )
+            error_path.parent.mkdir(parents=True, exist_ok=True)
             if error_path.is_symlink():
                 error_path.unlink()
             error_path.write_text(

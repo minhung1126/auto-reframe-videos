@@ -206,6 +206,7 @@ except ConfigConflictError:
                 config.prepared_batch = prepare_video_batch(config, "compress")
             final = config.prepared_batch.finals[0]
             tmp = final.with_name(final.name + ".tmp")
+            tmp.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_bytes(b"other job owns this")
             with OutputLocks(config.prepared_batch.finals):
                 with self.assertRaises(OutputBusyError):
@@ -315,8 +316,9 @@ class ConfigMigrationTests(unittest.TestCase):
             return original(path, *args, **kwargs)
 
         with patch.object(Path, "unlink", fail_source):
-            with self.assertRaises(PermissionError):
+            with self.assertRaises(ConfigStoreError) as ctx:
                 self.migrate()
+        self.assertIsInstance(ctx.exception.__cause__, PermissionError)
         self.assertTrue(self.old.exists())
         self.assertFalse(self.new.exists())
         self.migrate()
@@ -551,6 +553,7 @@ class TransactionRecoveryTests(unittest.TestCase):
                 prepared = prepare_video_batch(config, "compress")
                 final = prepared.finals[0]
                 journal = final.parent / ".arv-transaction-crashed.json"
+                journal.parent.mkdir(parents=True, exist_ok=True)
                 journal.write_text(json.dumps({"outputs": [str(final)]}))
                 with self.assertRaisesRegex(ValueError, "未完成的輸出交易"):
                     prepare_video_batch(config, "compress")
@@ -577,6 +580,242 @@ class TransactionRecoveryTests(unittest.TestCase):
         with self.assertRaises(OSError):
             replace_with_retry(source, Path("final"))
         self.assertEqual(source.replace.call_count, 1)
+
+
+class Phase2ConvergenceTests(unittest.TestCase):
+    def test_event_buffer_preserves_log_order_coalesces_update_and_never_blocks_cancel(self):
+        buffer = EventBuffer(maxsize=8, progress_limit=8)
+        buffer.put(JobEvent("job1", "log", "first log"))
+        buffer.put(JobEvent("job1", "video_progress", VideoProgressEvent("progress", 1, 1, "a.mp4", 20)))
+        buffer.put(JobEvent("job1", "update_progress", (10, 100)))
+        buffer.put(JobEvent("job1", "update_progress", (50, 100)))
+        buffer.put(JobEvent("job1", "log", "final log"))
+        buffer.put(JobEvent("job1", "done", "ok"))
+
+        drained = []
+        while buffer.qsize():
+            drained.append(buffer.get_nowait())
+        kinds = [(event.kind, event.payload) for event in drained]
+        self.assertIn(("log", "first log"), kinds)
+        self.assertIn(("log", "final log"), kinds)
+        self.assertLess(kinds.index(("log", "final log")), kinds.index(("done", "ok")))
+        update_events = [item for item in drained if item.kind == "update_progress"]
+        self.assertEqual([item.payload for item in update_events], [(50, 100)])
+
+        controller = JobController(buffer.put)
+        ctx = controller.begin(JobState.PREPARING)
+        controller.transition(JobState.CONFIRMING)
+        controller.transition(JobState.VALIDATING)
+        controller.transition(JobState.RUNNING)
+        blocked_done = Thread(
+            target=lambda: [ctx.emit("log", f"line-{i}") for i in range(40)],
+            daemon=True,
+        )
+        blocked_done.start()
+        deadline = time.monotonic() + 2
+        while buffer.qsize() < 8 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        controller.cancel()
+        blocked_done.join(2)
+        self.assertFalse(blocked_done.is_alive())
+        ctx.emit("cancelled")
+        drained_after = []
+        while buffer.qsize():
+            drained_after.append(buffer.get_nowait())
+        self.assertTrue(any(e.kind == "cancelled" for e in drained_after))
+
+    def test_collect_videos_keeps_distinct_files_when_st_ino_is_zero(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = root / "first.mp4"
+            second = root / "second.mp4"
+            first.write_bytes(b"video1")
+            second.write_bytes(b"video2")
+            from types import SimpleNamespace
+
+            original_stat = Path.stat
+
+            def zero_inode_stat(path_obj, *args, **kwargs):
+                real = original_stat(path_obj, *args, **kwargs)
+                if path_obj.suffix == ".mp4":
+                    return SimpleNamespace(st_dev=0, st_ino=0, st_mode=real.st_mode)
+                return real
+
+            with patch.object(Path, "stat", zero_inode_stat):
+                videos, errors = collect_videos((first, second, first))
+            self.assertEqual(videos, (first.resolve(), second.resolve()))
+            self.assertFalse(errors)
+
+    def test_load_config_bom_and_recover_wraps_busy_errors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "config.json"
+            path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"version": 1, "settings": {"workers": 3}}).encode("utf-8"))
+            self.assertEqual(load_config(path), {"workers": 3})
+
+            session = ConfigSession(path)
+            with patch("auto_reframe_core.config_store.FileLock.__enter__", side_effect=OutputBusyError("locked")):
+                with self.assertRaises(ConfigStoreError):
+                    session.recover()
+
+    def test_migration_cp950_watermark_rollback_and_per_mode_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            old = root / "legacy" / "config.json"
+            new = root / "data" / "config.json"
+            defaults = load_config(ROOT / "config.json.example")
+            artwork = old.parent / "watermark" / "logo.png"
+            artwork.parent.mkdir(parents=True)
+            artwork.write_bytes(b"png-bytes")
+            save_config(
+                old,
+                {
+                    "targets": {"compress": [{"resolution": "720p", "vcodec": "h264"}]},
+                    "watermarks": {"reframe": {"enabled": True, "file": "logo.png"}},
+                },
+            )
+            (old.parent / "top_text.txt").write_bytes("中文測試".encode("cp950"))
+
+            original_unlink = Path.unlink
+
+            def fail_old_unlink(path_obj, *args, **kwargs):
+                if path_obj == old:
+                    raise PermissionError("read-only")
+                return original_unlink(path_obj, *args, **kwargs)
+
+            with (
+                patch("auto_reframe_core.config_migration.locale.getpreferredencoding", return_value="cp950"),
+                patch.object(Path, "unlink", fail_old_unlink),
+            ):
+                from auto_reframe_core.config_store import ConfigMigrationError
+
+                with self.assertRaises(ConfigMigrationError):
+                    migrate_config(new, [old], defaults, normalize_gui_settings)
+
+            self.assertTrue(old.exists())
+            self.assertFalse(new.exists())
+            self.assertFalse((new.parent / "watermark" / "logo.png").exists())
+
+            with patch("auto_reframe_core.config_migration.locale.getpreferredencoding", return_value="cp950"):
+                migrated = migrate_config(new, [old], defaults, normalize_gui_settings)
+            self.assertEqual(migrated, old)
+            loaded = load_config(new)
+            self.assertEqual(loaded["top_text"], "中文測試")
+            self.assertEqual(loaded["targets"]["reframe"], defaults["targets"]["reframe"])
+            self.assertEqual(loaded["targets"]["compress"], [{"resolution": "720p", "vcodec": "h264"}])
+
+    def test_output_locks_and_deferred_dirs_and_cross_subfolder_journal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            data_dir = root / "user-data"
+            out_dir = root / "exports"
+            source = root / "source.mp4"
+            source.write_bytes(b"video")
+            config = CompressConfig(
+                video_files=(source,),
+                output_dir=str(out_dir),
+                output_subfolder="場次",
+                targets=[
+                    {"resolution": "source", "vcodec": "h264"},
+                    {"resolution": "source", "vcodec": "h265"},
+                ],
+            )
+            with patch("auto_reframe_core.video_utils.get_video_info", return_value=INFO):
+                prepared = prepare_video_batch(config, "compress")
+            self.assertFalse(out_dir.exists())
+
+            with patch("auto_reframe_core.runtime_paths.user_data_root", return_value=data_dir):
+                with OutputLocks(prepared.finals):
+                    self.assertTrue(list((data_dir / "locks").glob(".arv-output-*.lock")))
+                    self.assertFalse(out_dir.exists())
+
+            for final in prepared.finals:
+                final.parent.mkdir(parents=True, exist_ok=True)
+                final.with_name(final.name + ".tmp").write_bytes(b"data")
+            tmps = [f.with_name(f.name + ".tmp") for f in prepared.finals]
+
+            original_replace = Path.replace
+
+            def fail_second(path_obj, dst):
+                if path_obj == tmps[1]:
+                    raise OSError("boom")
+                return original_replace(path_obj, dst)
+
+            with patch.object(Path, "replace", fail_second):
+                with self.assertRaises(OSError):
+                    promote_temp_outputs(tmps, list(prepared.finals))
+            shared_root = prepared.finals[0].parent.parent
+            journal = shared_root / ".arv-transaction-stale.json"
+            journal.write_text(json.dumps({"outputs": [str(p) for p in prepared.finals]}), encoding="utf-8")
+            single_target = CompressConfig(
+                video_files=(source,),
+                output_dir=str(out_dir),
+                output_subfolder="場次",
+                targets=[{"resolution": "source", "vcodec": "h264"}],
+            )
+            with patch("auto_reframe_core.video_utils.get_video_info", return_value=INFO):
+                with self.assertRaisesRegex(ValueError, "未完成的輸出交易"):
+                    prepare_video_batch(single_target, "compress")
+
+    def test_process_runner_resume_and_append_debug_and_sanitized_logs(self):
+        from auto_reframe_core.diagnostics import RotatingLogStream, local_logger, sanitize_log_text
+        from auto_reframe_core import cli
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            debug_path = root / "nested" / "ffmpeg_debug.log"
+            stalled, resumed = [], []
+            command = [
+                sys.executable,
+                "-c",
+                "import time; print('out_time_us=100000', flush=True); time.sleep(.15); print('out_time_us=1000000', flush=True)",
+            ]
+            for _ in range(2):
+                code, _ = ProcessRunner(TaskContext()).ffmpeg(
+                    command,
+                    {"duration": 1},
+                    status=stalled.append,
+                    on_resume=resumed.append,
+                    debug_path=debug_path,
+                    stall_after=0.04,
+                )
+                self.assertEqual(code, 0)
+            self.assertTrue(any("暫未收到進度" in item for item in stalled))
+            self.assertFalse(any("已恢復處理進度" in item for item in stalled))
+            self.assertIn("已恢復處理進度", resumed)
+            self.assertEqual(debug_path.read_text(encoding="utf-8").count("--- FFmpeg run"), 2)
+
+            masked = sanitize_log_text(
+                r"err '/Users/alice/Movies/secret clip.mp4' and C:\Users\Alice\out.mp4 and \\srv\share\x.mp4 9:16 https://github.com/a/b"
+            )
+            self.assertNotIn("alice", masked.lower())
+            self.assertNotIn("secret", masked.lower())
+            self.assertIn("9:16", masked)
+            self.assertIn("https://github.com/a/b", masked)
+
+            log_dir = root / "isolated-logs"
+            ctx = TaskContext(log_dir=log_dir)
+            ctx.emit("log", "/private/secret/video.mp4 failed")
+            for handler in local_logger(log_dir=log_dir).handlers:
+                handler.flush()
+            jobs_log = (log_dir / "jobs.log").read_text(encoding="utf-8")
+            self.assertNotIn("/private/secret", jobs_log)
+            self.assertIn("<path>", jobs_log)
+
+            app_log = root / "app.log"
+            stream = RotatingLogStream(app_log, max_bytes=40, backup_count=2)
+            stream.write("A" * 30 + "\n")
+            stream.write("B" * 30 + "\n")
+            self.assertTrue(app_log.with_name("app.log.1").exists())
+
+            report_path = root / "smoke-report.json"
+            with (
+                patch("auto_reframe_core.runtime_paths.is_frozen", return_value=True),
+                patch("auto_reframe_core.runtime_paths.logs_root", return_value=log_dir),
+                patch("auto_reframe_core.desktop_smoke.run_desktop_smoke", return_value=0),
+            ):
+                self.assertEqual(cli.main(["--desktop-smoke", str(report_path)]), 0)
+            self.assertFalse(report_path.with_suffix(".threads.log").exists())
+            self.assertFalse((log_dir / "application.log").exists())
 
 
 if __name__ == "__main__":

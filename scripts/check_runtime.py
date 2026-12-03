@@ -9,9 +9,13 @@ from auto_reframe_core.runtime_report import runtime_report
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--require-gui", action="store_true")
+    parser.add_argument("--require-ffmpeg", action="store_true")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    report = runtime_report(require_gui=args.require_gui)
+    report = runtime_report(
+        require_gui=args.require_gui,
+        require_ffmpeg=args.require_ffmpeg,
+    )
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(

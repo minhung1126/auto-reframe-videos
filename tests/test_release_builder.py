@@ -94,6 +94,31 @@ class ReleaseBuilderTests(unittest.TestCase):
         self.assertIn("python -m scripts.verify_release", workflow)
         self.assertNotIn('--version "$RELEASE_VERSION"', workflow)
 
+    def test_release_allowlist_excludes_stray_font_files_and_requires_root_license(self):
+        import shutil
+
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            copy_root = Path(directory)
+            for item in (
+                "LICENSE", "README.md", "requirements.txt", "SECURITY.md",
+                "THIRD_PARTY_NOTICES.md", "config.json.example", "run.bat", "run.command",
+            ):
+                shutil.copy2(root / item, copy_root / item)
+            (copy_root / "fonts").mkdir()
+            shutil.copy2(root / "fonts" / "NotoSerifTC.ttf", copy_root / "fonts" / "NotoSerifTC.ttf")
+            shutil.copy2(root / "fonts" / "LICENSE", copy_root / "fonts" / "LICENSE")
+            (copy_root / "fonts" / "stray.txt").write_text("stray", encoding="utf-8")
+            (copy_root / "auto_reframe_core").mkdir()
+            (copy_root / "auto_reframe_core" / "__init__.py").write_text("", encoding="utf-8")
+
+            files = {p.relative_to(copy_root.resolve()).as_posix() for p in application_files(copy_root)}
+            self.assertNotIn("fonts/stray.txt", files)
+            self.assertIn("LICENSE", files)
+            (copy_root / "LICENSE").unlink()
+            with self.assertRaisesRegex(RuntimeError, "Release input is missing"):
+                application_files(copy_root)
+
 
 if __name__ == "__main__":
     unittest.main()

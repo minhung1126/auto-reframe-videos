@@ -131,3 +131,65 @@ class DesktopBuildTests(unittest.TestCase):
             (root / desktop_asset_name(__version__, TARGETS[-1])).write_bytes(b'corrupted')
             with self.assertRaises(ValueError):
                 verify_set(root)
+
+    def test_vendor_unpack_rejects_empty_encrypted_and_unsupported_compression(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            empty_zip = root / 'empty.zip'
+            with zipfile.ZipFile(empty_zip, 'w'):
+                pass
+            with self.assertRaises(ValueError):
+                unpack_vendor(empty_zip, root / 'out-empty')
+
+            encrypted_zip = root / 'enc.zip'
+            with zipfile.ZipFile(encrypted_zip, 'w') as bundle:
+                bundle.writestr('provenance.json', b'{}')
+            real_infolist = zipfile.ZipFile.infolist
+
+            def encrypted_infolist(self_zip):
+                items = real_infolist(self_zip)
+                items[0].flag_bits |= 0x1
+                return items
+
+            with patch.object(zipfile.ZipFile, 'infolist', encrypted_infolist):
+                with self.assertRaisesRegex(ValueError, 'Encrypted'):
+                    unpack_vendor(encrypted_zip, root / 'out-enc')
+
+            bzip_zip = root / 'bzip.zip'
+            with zipfile.ZipFile(bzip_zip, 'w') as bundle:
+                entry = zipfile.ZipInfo('provenance.json')
+                entry.compress_type = zipfile.ZIP_BZIP2
+                bundle.writestr(entry, b'{}')
+            with self.assertRaisesRegex(ValueError, 'Unsupported compression'):
+                unpack_vendor(bzip_zip, root / 'out-bzip')
+
+    def test_windows_installer_mutex_and_ci_media_contracts(self):
+        import ctypes
+        from unittest.mock import MagicMock
+        from auto_reframe_core.platform_profile import PlatformProfile, register_installer_mutex
+
+        repo = Path(__file__).resolve().parents[1]
+        iss_bytes = (repo / 'packaging' / 'windows.iss').read_bytes()
+        self.assertTrue(iss_bytes.startswith(b'\xef\xbb\xbf'))
+        iss_text = iss_bytes.decode('utf-8-sig')
+        self.assertIn(r'AppMutex=AutoReframeVideosDesktop,Global\AutoReframeVideosDesktop', iss_text)
+        self.assertIn('ChineseTraditional.isl', iss_text)
+
+        fake_kernel32 = MagicMock()
+        last_err = {'val': 5}
+        fake_kernel32.CreateMutexW.side_effect = [101, 0]
+        with (
+            patch('auto_reframe_core.platform_profile.current_platform', return_value=PlatformProfile('win32', 'nt', 4)),
+            patch.object(ctypes, 'WinDLL', return_value=fake_kernel32, create=True),
+            patch.object(ctypes, 'set_last_error', create=True),
+            patch.object(ctypes, 'get_last_error', side_effect=lambda: last_err['val'], create=True),
+        ):
+            register_installer_mutex()
+        names = [call.args[2] for call in fake_kernel32.CreateMutexW.call_args_list]
+        self.assertEqual(names, ['AutoReframeVideosDesktop', r'Global\AutoReframeVideosDesktop'])
+
+        for workflow_name in ('ci.yml', 'release.yml'):
+            workflow = (repo / '.github' / 'workflows' / workflow_name).read_text(encoding='utf-8')
+            self.assertIn('--require-gui --require-ffmpeg', workflow)
+            self.assertIn('brew install ffmpeg-full', workflow)
+            self.assertIn('choco install ffmpeg', workflow)
