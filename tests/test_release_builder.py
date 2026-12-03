@@ -119,6 +119,36 @@ class ReleaseBuilderTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Release input is missing"):
                 application_files(copy_root)
 
+    def test_verify_release_rejects_archive_missing_license_or_notices(self):
+        from scripts.verify_release import verify_release
+
+        version = project_version()
+        for omitted in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as directory:
+                dist = Path(directory)
+                archive, checksums = build_release(version, dist)
+                prefix = f"auto-reframe-videos-v{version}/"
+                filtered = dist / "filtered.zip"
+                with zipfile.ZipFile(archive, "r") as src, zipfile.ZipFile(filtered, "w") as dst:
+                    for info in src.infolist():
+                        if info.filename == prefix + omitted:
+                            continue
+                        payload = src.read(info.filename)
+                        if info.filename == prefix + MANIFEST_NAME:
+                            manifest = json.loads(payload.decode("utf-8"))
+                            manifest["files"] = [
+                                item for item in manifest["files"] if item["path"] != omitted
+                            ]
+                            payload = (
+                                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+                            ).encode("utf-8")
+                        dst.writestr(info, payload)
+                filtered.replace(archive)
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                checksums.write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+                with self.assertRaisesRegex(RuntimeError, omitted):
+                    verify_release(version, dist)
+
 
 if __name__ == "__main__":
     unittest.main()

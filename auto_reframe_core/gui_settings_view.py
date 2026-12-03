@@ -24,7 +24,7 @@ try:
     from tkinter import messagebox
 except ImportError:  # pragma: no cover - depends on the Python distribution
     tk = messagebox = None
-from auto_reframe_core.gui_constants import CONFIG_PATH, MODE_LABELS, SCRIPT_DIR
+from auto_reframe_core.gui_constants import MODE_LABELS
 
 
 class SettingsView:
@@ -103,7 +103,10 @@ class SettingsView:
                         cursor = cursor.master
                     widget.focus_set()
                     if hasattr(widget, "selection_range"):
-                        widget.selection_range(0, "end")
+                        try:
+                            widget.selection_range(0, "end")
+                        except Exception:
+                            pass
                     if hasattr(widget, "state"):
                         widget.state(["invalid"])
 
@@ -336,14 +339,21 @@ class SettingsView:
             else:
                 try:
                     settings["font_path"] = (
-                        font_path.resolve().relative_to(self.resource_dir).as_posix()
+                        font_path.resolve()
+                        .relative_to(self.resource_dir.resolve())
+                        .as_posix()
                     )
                 except ValueError:
                     settings["font_path"] = str(font_path.resolve())
         return settings
 
     def save_settings(self):
-        if self.running or self.scan_busy or self.update_busy:
+        if (
+            self.running
+            or self.scan_busy
+            or self.update_busy
+            or getattr(self, "installing_update", False)
+        ):
             return
         try:
             settings = self._collect_settings()
@@ -363,7 +373,12 @@ class SettingsView:
         )
 
     def restore_default_settings(self):
-        if self.running or self.scan_busy or self.update_busy:
+        if (
+            self.running
+            or self.scan_busy
+            or self.update_busy
+            or getattr(self, "installing_update", False)
+        ):
             return
         try:
             self.config_session.clear()
@@ -455,5 +470,6 @@ class SettingsView:
     def save_settings_for_upgrade(self):
         settings = self._collect_settings()
         self._save_config(settings)
+        self._clear_field_errors()
         self.settings = deepcopy(settings)
         self.watermark_settings = normalize_watermark_settings(self.settings)

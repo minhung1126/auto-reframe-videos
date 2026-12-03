@@ -1,7 +1,6 @@
 """Fetch a reviewed, hash-pinned vendor ZIP; never use unpinned latest binaries."""
 import argparse
 import hashlib
-import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -42,12 +41,7 @@ def unpack_vendor(archive, destination):
                     or ':' in entry.filename or any(part.rstrip(' .') != part for part in path.parts)
                     or stat.S_ISLNK(unix_mode)):
                 raise ValueError('Unsafe vendor ZIP path')
-            if entry.is_dir():
-                if not entry.filename.endswith('/'):
-                    raise ValueError('Non-canonical vendor ZIP directory')
-            else:
-                if entry.filename.endswith('/'):
-                    raise ValueError('Non-canonical vendor ZIP file path')
+            if not entry.is_dir():
                 if file_type not in (0, stat.S_IFREG):
                     raise ValueError('Special file in vendor ZIP')
                 if entry.compress_type not in ALLOWED_COMPRESS_TYPES:

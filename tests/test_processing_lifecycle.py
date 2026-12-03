@@ -234,6 +234,7 @@ class ProcessorLifecycleTests(unittest.TestCase):
                     return 0, []
 
                 with patch("auto_reframe_core.video_utils.get_video_info", return_value=INFO) as probe, \
+                     patch("auto_reframe_core.runtime_paths.user_data_root", return_value=self.root / "user-data"), \
                      patch(f"auto_reframe_core.{mode}.get_video_info", side_effect=AssertionError("reprobe")), \
                      patch(f"auto_reframe_core.{mode}.run_ffmpeg_with_progress", side_effect=finish):
                     processor.config.prepared_batch = prepare_video_batch(processor.config, mode)
@@ -259,7 +260,10 @@ class PreparedBatchTests(unittest.TestCase):
 
     def test_changed_sources_and_settings_are_refused_before_starting_workers(self):
         self.source.write_bytes(b"changed source")
-        with patch("auto_reframe_core.batch_runner.run_parallel") as parallel:
+        with (
+            patch("auto_reframe_core.runtime_paths.user_data_root", return_value=self.root / "user-data"),
+            patch("auto_reframe_core.batch_runner.run_parallel") as parallel,
+        ):
             with self.assertRaisesRegex(ValueError, "來源影片.*變更"):
                 run_video_batch(self.config, Mock(), "test")
             parallel.assert_not_called()

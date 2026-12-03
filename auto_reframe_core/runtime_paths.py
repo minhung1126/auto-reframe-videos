@@ -23,8 +23,8 @@ def user_data_root(system=None, home=None, environ=None):
     if system == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
     if system == "win32":
-        return Path(environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / APP_NAME
-    return Path(environ.get("XDG_CONFIG_HOME", home / ".config")) / APP_NAME
+        return Path(environ.get("LOCALAPPDATA") or (home / "AppData" / "Local")) / APP_NAME
+    return Path(environ.get("XDG_CONFIG_HOME") or (home / ".config")) / APP_NAME
 
 
 def tool_path(name, configured=None):

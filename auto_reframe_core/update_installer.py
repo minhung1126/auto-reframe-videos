@@ -162,9 +162,9 @@ def _default_error_log_path() -> Path:
     if sys.platform == "darwin":
         return home / "Library" / "Logs" / app_name / "update-error.log"
     if sys.platform == "win32":
-        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+        local = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
         return local / app_name / "logs" / "update-error.log"
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
     return xdg / app_name / "logs" / "update-error.log"
 
 
@@ -187,6 +187,17 @@ def _replace_with_retry(source: Path, target: Path) -> None:
             time.sleep(0.05 * (attempt + 1))
 
 
+def _unlink_with_retry(path: Path) -> None:
+    for attempt in range(3):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in {32, 33} or attempt == 2:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def _copy_into_place(source: Path, target: Path, mode: int) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".update-tmp")
@@ -196,7 +207,7 @@ def _copy_into_place(source: Path, target: Path, mode: int) -> None:
         elif temporary.exists():
             if temporary.is_dir():
                 raise InstallError(f"Temporary update path is a directory: {temporary}")
-            temporary.unlink(missing_ok=True)
+            _unlink_with_retry(temporary)
         with source.open("rb") as src, temporary.open("xb") as dst:
             shutil.copyfileobj(src, dst)
         try:
@@ -281,7 +292,7 @@ def apply_update(
                 applied_keys.append(key)
                 if old_item is not None and old_item["path"] != new_item["path"]:
                     old_rel = _safe_relative_path(old_item["path"])
-                    _confined_path(root, old_rel).unlink(missing_ok=True)
+                    _unlink_with_retry(_confined_path(root, old_rel))
                 _copy_into_place(
                     _confined_path(staged, new_rel),
                     _confined_path(root, new_rel),
@@ -289,7 +300,7 @@ def apply_update(
                 )
             for key in sorted(set(old_by_key) - set(new_by_key)):
                 old_rel = _safe_relative_path(old_by_key[key]["path"])
-                _confined_path(root, old_rel).unlink(missing_ok=True)
+                _unlink_with_retry(_confined_path(root, old_rel))
             manifest_replaced = True
             _copy_into_place(Path(manifest_path), current_manifest_path, 0o644)
         except BaseException:
@@ -303,19 +314,19 @@ def apply_update(
                     if key in backed_up_keys:
                         old_rel, backup, mode = backed_up_keys[key]
                         _copy_into_place(backup, _confined_path(root, old_rel), mode)
-                except OSError:
+                except (OSError, InstallError):
                     pass
             for key in sorted(set(old_by_key) - set(new_by_key), reverse=True):
                 if key in backed_up_keys:
                     old_rel, backup, mode = backed_up_keys[key]
                     try:
                         _copy_into_place(backup, _confined_path(root, old_rel), mode)
-                    except OSError:
+                    except (OSError, InstallError):
                         pass
             if manifest_replaced:
                 try:
                     _copy_into_place(manifest_backup, current_manifest_path, manifest_mode)
-                except OSError:
+                except (OSError, InstallError):
                     pass
             raise
     finally:
@@ -402,6 +413,14 @@ def _cleanup_work_dir(plan_path: Path) -> None:
     shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def _valid_restart_command(candidate: object) -> bool:
+    return (
+        isinstance(candidate, list)
+        and bool(candidate)
+        and all(isinstance(part, str) and part and "\x00" not in part for part in candidate)
+    )
+
+
 def run_plan(plan_path: Path) -> None:
     try:
         plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
@@ -414,9 +433,7 @@ def run_plan(plan_path: Path) -> None:
     manifest = Path(str(plan.get("manifest_path", ""))).resolve()
     version = str(plan.get("version", ""))
     command = plan.get("restart_command")
-    if not isinstance(command, list) or not command or not all(
-        isinstance(part, str) and part and "\x00" not in part for part in command
-    ):
+    if not _valid_restart_command(command):
         raise InstallError("Invalid restart command.")
     parent_pid = int(plan.get("parent_pid", 0))
     error_log = _error_log_from_plan(plan)
@@ -443,7 +460,7 @@ def main() -> int:
         error_path = _error_log_from_plan(raw_plan)
         if isinstance(raw_plan, dict):
             candidate = raw_plan.get("restart_command")
-            if isinstance(candidate, list) and candidate:
+            if _valid_restart_command(candidate):
                 restart_command = candidate
             root_value = raw_plan.get("install_root")
             if root_value:

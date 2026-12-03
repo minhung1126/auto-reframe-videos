@@ -1,10 +1,8 @@
 """Explicit GUI qualification and comparable runtime evidence."""
 
-import platform
 import subprocess
 from importlib.metadata import PackageNotFoundError, version
 import json
-from pathlib import Path
 
 from auto_reframe_core.config_store import ConfigStoreError
 from auto_reframe_core.diagnostics import diagnostic_report

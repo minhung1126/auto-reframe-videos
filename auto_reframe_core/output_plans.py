@@ -8,7 +8,6 @@ import shutil
 import os
 import tempfile
 import sys
-import unicodedata
 import json
 from uuid import uuid4
 from dataclasses import replace
@@ -277,16 +276,17 @@ def promote_temp_outputs(tmps: List[Path], finals: List[Path], *, cancellation=N
     backups = {}
     replaced = []
     keep_backups = set()
+    rollback_errors = []
     journal = None
     if finals:
-        parents = {p.parent for p in finals}
+        parents = {canonical[p].parent for p in finals}
         if len(parents) == 1:
-            journal_dir = finals[0].parent
+            journal_dir = canonical[finals[0]].parent
         else:
             try:
                 journal_dir = Path(os.path.commonpath([str(p) for p in parents]))
             except ValueError:
-                journal_dir = finals[0].parent
+                journal_dir = canonical[finals[0]].parent
         journal = journal_dir / f".arv-transaction-{uuid4().hex}.json"
 
     def record_transaction():
@@ -338,7 +338,6 @@ def promote_temp_outputs(tmps: List[Path], finals: List[Path], *, cancellation=N
             replaced.append(final)
             record_transaction()
     except BaseException as exc:
-        rollback_errors = []
         for final in reversed(replaced):
             try:
                 if final.resolve() != canonical[final]:
@@ -362,7 +361,7 @@ def promote_temp_outputs(tmps: List[Path], finals: List[Path], *, cancellation=N
         for backup in backups.values():
             if backup not in keep_backups:
                 backup.unlink(missing_ok=True)
-        if journal is not None and not keep_backups:
+        if journal is not None and not keep_backups and not rollback_errors:
             journal.unlink(missing_ok=True)
 
 
@@ -532,15 +531,15 @@ def _validate_output_paths(videos, finals, expected_keys=None, *, source_keys=No
 
 
 def _nearest_existing_dir(path: Path) -> Path:
-    current = Path(path).expanduser().resolve()
-    while not current.exists():
+    current = Path(os.path.abspath(os.fspath(Path(path).expanduser())))
+    while not current.exists() and not current.is_symlink():
         parent = current.parent
         if parent == current:
             raise OSError(f"找不到可用的上層目錄：{path}")
         current = parent
     if not current.is_dir():
         raise ValueError(f"輸出路徑的上層不是資料夾：{current}")
-    return current
+    return current.resolve()
 
 
 def _check_output_writes(destinations, finals):

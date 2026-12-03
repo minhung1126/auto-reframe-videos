@@ -305,7 +305,8 @@ class VideoReframer:
                         self.config, out_dir, file_path, info, dims, rt_w, rt_h, targets))
 
             if context is not None and prepared is not None:
-                all_paths = next(snapshot.finals for ratio, snapshot in prepared.entries[file_path].plans if ratio == (rt_w, rt_h))
+                entry = prepared.entries.get(file_path) or prepared.entries[file_path.resolve()]
+                all_paths = next(snapshot.finals for ratio, snapshot in entry.plans if ratio == (rt_w, rt_h))
                 context.record_targets(file_path, [path for path in all_paths if path not in plan.finals], "skipped")
             if not plan.has_work:
                 emit_video_progress(
@@ -320,7 +321,9 @@ class VideoReframer:
             debug_log_path = None
             if self.config.debug:
                 source_hash = sha256(str(file_path.resolve()).encode("utf-8", errors="replace")).hexdigest()[:8]
-                debug_log_path = logs_root() / f"ffmpeg_debug_{file_path.stem}_{source_hash}_{rt_w}x{rt_h}.log"
+                log_dir = Path(context.log_dir) if context and context.log_dir else logs_root()
+                log_dir.mkdir(parents=True, exist_ok=True)
+                debug_log_path = log_dir / f"ffmpeg_debug_{file_path.stem}_{source_hash}_{rt_w}x{rt_h}.log"
 
             attempts = self._ffmpeg_attempts(file_path, dims, plan.active_maps, info)
             success = execute_output_plan(

@@ -29,10 +29,11 @@ class MainThreadVariable:
 class GUIBackgroundTests(unittest.TestCase):
     def setUp(self):
         self.app = AutoReframeGUI.__new__(AutoReframeGUI)
-        self.app.root = SimpleNamespace(after=Mock())
+        self.app.root = SimpleNamespace(after=Mock(), after_cancel=Mock())
         self.app.event_queue = queue.Queue()
         self.app.running = self.app.scan_busy = self.app.preflight_busy = False
         self.app.update_busy = False
+        self.app.installing_update = False
         self.app.video_files = (Path('existing.mp4'),)
         self.app.recursive_var = MainThreadVariable(True)
         self.app.status_var = MainThreadVariable('ready')
@@ -243,9 +244,69 @@ class GUIBackgroundTests(unittest.TestCase):
         self.app._finish_update_check_error('offline')
         self.assertFalse(self.app.update_busy)
         self.app.start_button.configure.assert_called_with(state='disabled')
+        self.app.check_update_button.configure.assert_called_with(state='disabled')
         self.app.scan_busy = False
         self.app._finish_update_check_error('offline')
         self.app.start_button.configure.assert_called_with(state='normal')
+        self.app.check_update_button.configure.assert_called_with(state='normal')
+
+    def test_finish_update_check_keeps_update_buttons_disabled_when_busy(self):
+        available_info = SimpleNamespace(
+            available=True, immutable=True, current_version='1.0.0',
+            latest_version='2.0.0', notes='release'
+        )
+        for busy_attr in ('scan_busy', 'running'):
+            with self.subTest(busy_attr=busy_attr):
+                setattr(self.app, busy_attr, True)
+                self.app.update_busy = True
+                with (
+                    patch('auto_reframe_core.gui_job_view.can_self_update', return_value=(True, '')),
+                    patch('auto_reframe_core.gui_job_view.is_frozen', return_value=False),
+                ):
+                    self.app._finish_update_check(available_info)
+                self.app.check_update_button.configure.assert_called_with(state='disabled')
+                self.app.install_update_button.configure.assert_called_with(state='disabled')
+                self.app.update_busy = True
+                self.app._finish_update_check_error('offline')
+                self.app.check_update_button.configure.assert_called_with(state='disabled')
+                self.app.install_update_button.configure.assert_called_with(state='disabled')
+                setattr(self.app, busy_attr, False)
+
+    def test_installing_update_blocks_actions_and_staged_error_cleans_work_dir(self):
+        import tempfile
+
+        self.app.installing_update = True
+        self.assertTrue(self.app._busy_for_file_selection())
+        with (
+            patch('auto_reframe_core.gui_job_view.threading.Thread') as thread_cls,
+            patch('auto_reframe_core.gui_settings_view.deepcopy') as deep_copy,
+            patch('auto_reframe_core.gui_update_view.is_frozen') as frozen_fn,
+            patch('auto_reframe_core.gui_preview_view.tk') as preview_tk,
+        ):
+            self.app.start_job()
+            self.app.save_settings()
+            self.app.restore_default_settings()
+            self.app.open_preview()
+            self.app.check_for_updates()
+            self.app.install_update()
+            thread_cls.assert_not_called()
+            deep_copy.assert_not_called()
+            frozen_fn.assert_not_called()
+            preview_tk.Toplevel.assert_not_called()
+        self.app.installing_update = False
+
+        from auto_reframe_core.updater import UpdateError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            work_dir = Path(temporary) / 'staged-work'
+            work_dir.mkdir()
+            staged = SimpleNamespace(work_dir=work_dir)
+            self.app.update_busy = True
+            with patch('auto_reframe_core.gui_update_view.launch_installer', side_effect=UpdateError('cannot launch')):
+                self.app._finish_update_staged(staged)
+            self.assertFalse(work_dir.exists())
+            self.assertFalse(self.app.update_busy)
+            self.assertFalse(self.app.installing_update)
 
     def test_drain_events_reschedules_after_handler_exception(self):
         self.app.event_queue.put(('log', 'line'))
@@ -287,8 +348,9 @@ class GUIBackgroundTests(unittest.TestCase):
     def test_cancelled_retry_preserves_last_result_and_restores_update_buttons(self):
         from auto_reframe_core.job_models import BatchResult, JobRequest, ResultStatus, VideoResult
 
+        prev_request = JobRequest('compress', SimpleNamespace(skip_existing=True), job_id='prev')
         self.app.last_result = BatchResult('prev', (VideoResult(Path('a.mp4'), ResultStatus.FAILED),))
-        self.app.last_request = JobRequest('compress', SimpleNamespace(skip_existing=True))
+        self.app.last_request = prev_request
         self.app.result_actions = Mock()
         self.app.update_info = SimpleNamespace(available=True)
         self.app._build_config = Mock(return_value=('compress', SimpleNamespace(skip_existing=True)))
@@ -303,7 +365,8 @@ class GUIBackgroundTests(unittest.TestCase):
             self.app.install_update_button.configure.assert_called_with(state='disabled')
             self.app._cancel_preflight()
             self.assertIsNotNone(self.app.last_result)
-            self.assertEqual(self.app.last_request.job_id, 'prev' if False else self.app.last_request.job_id)
+            self.assertIs(self.app.last_request, prev_request)
+            self.assertEqual(self.app.last_request.job_id, 'prev')
             self.app.result_actions.grid_remove.assert_not_called()
             self.app.check_update_button.configure.assert_called_with(state='normal')
             self.app.install_update_button.configure.assert_called_with(state='normal')
@@ -356,6 +419,111 @@ class GUIBackgroundTests(unittest.TestCase):
         install_shortcuts(app)
         bound_sequences = [call.args[0] for call in app.root.bind.call_args_list]
         self.assertNotIn('<Escape>', bound_sequences)
+
+    def test_preview_sync_validation_cancellation_and_close_cleanup(self):
+        from auto_reframe_core.job_models import JobEvent
+
+        self.app.preview_window = SimpleNamespace(winfo_exists=lambda: True, destroy=Mock())
+        self.app.preview_target_combo = Mock()
+        self.app.preview_target = MainThreadVariable('2')
+        self.app.preview_seconds = MainThreadVariable('0')
+        self.app.preview_status = MainThreadVariable('')
+        self.app.preview_label = Mock()
+        self.app.preview_image = object()
+        self.app.preview_after = 'after-id'
+        self.app.preview_service = Mock()
+        self.app.preview_service.request.return_value = 'req-1'
+        self.app.files_tree = SimpleNamespace(selection=lambda: ())
+        self.app.targets = {
+            'reframe': [
+                {'ratio': (4, 5), 'resolution': 'source', 'vcodec': 'h264'},
+                {'ratio': (1, 1), 'resolution': '720p', 'vcodec': 'h265'},
+            ],
+            'compress': [{'resolution': '1080p', 'vcodec': 'h264'}],
+        }
+        current_mode = ['compress']
+        self.app._mode_key = lambda: current_mode[0]
+        self.app._sync_preview_targets(schedule=False)
+        self.assertEqual(self.app.preview_target.get(), '1')
+        self.app.preview_target_combo.configure.assert_called_with(values=['1'], state='readonly')
+
+        self.app.targets['compress'] = []
+        self.app._sync_preview_targets(schedule=False)
+        self.assertEqual(self.app.preview_target.get(), '')
+        self.app.preview_target_combo.configure.assert_called_with(values=[], state='disabled')
+
+        self.app._build_config = Mock(side_effect=ValueError('請至少加入一個輸出目標'))
+        self.app.preview_id = 'stale-req'
+        self.app._request_preview()
+        self.app.preview_service.cancel.assert_called_once()
+        self.assertIsNone(self.app.preview_id)
+        self.assertEqual(self.app.preview_status.get(), '請至少加入一個輸出目標')
+
+        self.app._receive_preview(JobEvent('stale-req', 'preview_ready', (b'', (100, 100))))
+        self.assertEqual(self.app.preview_status.get(), '請至少加入一個輸出目標')
+
+        self.app.root.after_cancel = Mock(side_effect=RuntimeError('already cancelled'))
+        self.app._close_preview()
+        self.app.preview_service.cancel.assert_called_with(close=True)
+        self.assertIsNone(self.app.preview_image)
+        self.assertIsNone(self.app.preview_window)
+
+    def test_scrollable_tab_wheel_ignores_unmapped_and_unknown_widgets(self):
+        from auto_reframe_core.gui_style import ScrollableTab
+
+        tab = ScrollableTab.__new__(ScrollableTab)
+        tab.winfo_ismapped = lambda: False
+        self.assertIsNone(tab._wheel(SimpleNamespace(widget='.unknown')))
+        tab.winfo_ismapped = lambda: True
+        tab.nametowidget = Mock(side_effect=KeyError('bad'))
+        self.assertIsNone(tab._wheel(SimpleNamespace(widget='.unknown')))
+
+    def test_gui_startup_config_migration_recovery_and_startup_aborted(self):
+        import tempfile
+        from auto_reframe_core import gui
+        from auto_reframe_core.config_store import ConfigMigrationError
+
+        with tempfile.TemporaryDirectory() as temporary:
+            data_root = Path(temporary) / 'data'
+            legacy_cfg = Path(temporary) / 'legacy.json'
+            legacy_cfg.write_text('{}', encoding='utf-8')
+            fake_root = SimpleNamespace(
+                title=Mock(),
+                winfo_screenwidth=lambda: 1280,
+                winfo_screenheight=lambda: 800,
+                geometry=Mock(),
+                minsize=Mock(),
+                protocol=Mock(),
+                destroy=Mock(),
+            )
+            fake_tk = SimpleNamespace(StringVar=lambda value='': MainThreadVariable(value))
+            migration_box = SimpleNamespace(askyesnocancel=Mock(return_value=False), showerror=Mock())
+            with (
+                patch.object(gui, 'tk', fake_tk),
+                patch.object(gui, 'messagebox', migration_box),
+                patch.object(gui, 'require_tkinter'),
+                patch.object(gui, 'build_cjk_editor_font', return_value=None),
+                patch.object(gui, 'open_directory', side_effect=OSError('no opener')) as opener,
+                patch.object(
+                    gui,
+                    'load_effective_settings',
+                    side_effect=ConfigMigrationError('migration failed', source_path=legacy_cfg),
+                ),
+            ):
+                with self.assertRaises(gui.StartupAborted):
+                    gui.AutoReframeGUI(fake_root, data_root=data_root)
+                opener.assert_called_once_with(legacy_cfg)
+
+            main_box = SimpleNamespace(showerror=Mock())
+            with (
+                patch.object(gui, 'require_tkinter'),
+                patch.object(gui, 'messagebox', main_box),
+                patch('auto_reframe_core.gui_style.create_gui_root', return_value=fake_root),
+                patch.object(gui, 'AutoReframeGUI', side_effect=gui.StartupAborted('aborted')),
+            ):
+                gui.main()
+                main_box.showerror.assert_not_called()
+                fake_root.destroy.assert_called_once()
 
 
 if __name__ == '__main__':

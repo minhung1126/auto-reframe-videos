@@ -1,13 +1,12 @@
 """Desktop update presentation and interaction."""
 
 import os
+import shutil
 import sys
 import threading
 import webbrowser
-from copy import deepcopy
 from pathlib import Path
 from auto_reframe_core.config_store import ConfigStoreError
-from auto_reframe_core.gui_settings import normalize_watermark_settings
 from auto_reframe_core.updater import (
     GITHUB_OWNER,
     GITHUB_REPOSITORY,
@@ -25,7 +24,7 @@ try:
     from tkinter import messagebox, scrolledtext, ttk
 except ImportError:  # pragma: no cover - depends on the Python distribution
     messagebox = scrolledtext = ttk = None
-from auto_reframe_core.gui_constants import CONFIG_PATH, SCRIPT_DIR, UPDATE_ERROR_PATH
+from auto_reframe_core.gui_constants import SCRIPT_DIR, UPDATE_ERROR_PATH
 
 
 class UpdateView:
@@ -172,7 +171,12 @@ class UpdateView:
             )
 
     def check_for_updates(self):
-        if self.update_busy or self.running or self.scan_busy:
+        if (
+            self.update_busy
+            or self.running
+            or self.scan_busy
+            or getattr(self, "installing_update", False)
+        ):
             return
         self._cancel_preview()
         self._ensure_controller().begin(JobState.UPDATING)
@@ -203,23 +207,18 @@ class UpdateView:
         self.update_busy = False
         self.update_info = info
         self._set_footer_buttons("normal")
-        self.check_update_button.configure(state="normal")
         immutable_text = "不可變 Release" if info.immutable else "一般 Release"
         if info.available:
             self.update_status_var.set(
                 f"有新版本 v{info.latest_version}（目前 v{info.current_version}，"
                 f"{immutable_text}）。"
             )
-            allowed, _reason = can_self_update(SCRIPT_DIR)
-            if (allowed or is_frozen()) and not self.running and not self.scan_busy:
-                self.install_update_button.configure(state="normal")
             self.status_var.set(f"可更新至 v{info.latest_version}")
         else:
             self.update_status_var.set(
                 f"目前已是最新版 v{info.current_version}（GitHub: "
                 f"v{info.latest_version}）。"
             )
-            self.install_update_button.configure(state="disabled")
             self.status_var.set("目前已是最新版")
         notes = info.notes.strip() or "此版本沒有附加版本說明。"
         self._set_release_notes(notes)
@@ -228,15 +227,13 @@ class UpdateView:
         self._complete_controller()
         self.update_busy = False
         self._set_footer_buttons("normal")
-        self.check_update_button.configure(state="normal")
-        self.install_update_button.configure(state="disabled")
         self.update_status_var.set("更新檢查失敗。")
         self.status_var.set("無法檢查更新")
         self._set_release_notes(error)
         messagebox.showerror("無法檢查更新", error, parent=self.root)
 
     def install_update(self):
-        if self.scan_busy:
+        if self.scan_busy or getattr(self, "installing_update", False):
             return
         if is_frozen():
             if (
@@ -346,6 +343,9 @@ class UpdateView:
                 error_log_path=getattr(self, "update_error_path", UPDATE_ERROR_PATH),
             )
         except UpdateError as exc:
+            work_dir = getattr(staged, "work_dir", None)
+            if work_dir:
+                shutil.rmtree(work_dir, ignore_errors=True)
             self._finish_update_install_error(str(exc))
             return
         self.update_busy = False
@@ -357,14 +357,6 @@ class UpdateView:
     def _finish_update_install_error(self, error):
         self._complete_controller()
         self.update_busy = False
-        self.check_update_button.configure(state="normal")
-        if (
-            self.update_info is not None
-            and self.update_info.available
-            and not self.running
-            and not self.scan_busy
-        ):
-            self.install_update_button.configure(state="normal")
         self._set_footer_buttons("normal")
         self.update_status_var.set("更新安裝失敗。")
         self.status_var.set("更新安裝失敗")

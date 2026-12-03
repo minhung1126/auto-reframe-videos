@@ -42,6 +42,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _attach_frozen_log_streams(logs_root) -> None:
+    # Windowed PyInstaller builds have no standard streams.
+    if sys.stdout is None or sys.stderr is None:
+        from auto_reframe_core.diagnostics import RotatingLogStream
+
+        log_stream = RotatingLogStream(logs_root() / "application.log")
+        if sys.stdout is None:
+            sys.stdout = log_stream
+        if sys.stderr is None:
+            sys.stderr = log_stream
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     from auto_reframe_core.runtime_paths import is_frozen, logs_root
     if is_frozen() and sys.platform == "win32":
@@ -49,6 +61,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Child FFmpeg processes inherit this mode; loader failures must
         # return errors instead of blocking unattended jobs in OS dialogs.
         ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if is_frozen() and not any(
+        arg == "--desktop-smoke" or arg.startswith("--desktop-smoke=")
+        for arg in raw_argv
+    ):
+        _attach_frozen_log_streams(logs_root)
     configure_utf8_stdio()
     args = build_parser().parse_args(argv)
 
@@ -84,15 +102,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     pass
 
     if is_frozen():
-        # Windowed PyInstaller builds have no standard streams.
-        if sys.stdout is None or sys.stderr is None:
-            from auto_reframe_core.diagnostics import RotatingLogStream
-
-            log_stream = RotatingLogStream(logs_root() / "application.log")
-            if sys.stdout is None:
-                sys.stdout = log_stream
-            if sys.stderr is None:
-                sys.stderr = log_stream
+        _attach_frozen_log_streams(logs_root)
         from auto_reframe_core.platform_profile import register_installer_mutex
         register_installer_mutex()
     if args.mode == "gui":

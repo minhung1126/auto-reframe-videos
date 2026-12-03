@@ -25,7 +25,6 @@ from auto_reframe_core.gui_constants import (
     CREDIT_SYMBOL,
     MODE_KEYS_BY_LABEL,
     MODE_LABELS,
-    WATERMARK_DIR,
 )
 from auto_reframe_core.gui_style import ScrollableTab, copy_text_to_clipboard
 
@@ -379,12 +378,16 @@ class ModesView:
         self.bottom_text.insert("1.0", str(bottom_text))
 
     def _browse_font(self):
-        current_font = resolve_font_path(
-            self.font_path_var.get(), getattr(self, "resource_dir", Path("."))
-        )
+        resource_dir = Path(getattr(self, "resource_dir", Path(".")))
+        raw_font = self.font_path_var.get().strip()
+        if raw_font:
+            initial_dir = resolve_font_path(raw_font, resource_dir).parent
+        else:
+            fonts_dir = resource_dir / "fonts"
+            initial_dir = fonts_dir if fonts_dir.is_dir() else resource_dir
         selected = filedialog.askopenfilename(
             title="選擇字型",
-            initialdir=str(current_font.parent),
+            initialdir=str(initial_dir),
             filetypes=(("TrueType / OpenType", "*.ttf *.otf"), ("所有檔案", "*.*")),
         )
         if selected:
@@ -419,16 +422,12 @@ class ModesView:
             if selected_tab == str(tab):
                 self.mode_var.set(MODE_LABELS[mode])
                 self._refresh_targets(mode)
-                if hasattr(self, "_sync_preview_targets"):
-                    self._sync_preview_targets(schedule=True)
                 return
 
     def _switch_mode(self):
         mode = self._mode_key()
         self.notebook.select(self.mode_tabs[mode])
         self._refresh_targets(mode)
-        if hasattr(self, "_sync_preview_targets"):
-            self._sync_preview_targets(schedule=True)
 
     def _refresh_targets(self, mode=None):
         mode = mode or self._mode_key()
