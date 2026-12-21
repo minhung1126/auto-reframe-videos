@@ -12,8 +12,9 @@
 - 多目標單次解碼、平行批次、PNG 浮水印；
 - 經驗證的 GitHub Release 建置與安全自動更新。
 
-Windows 與 macOS 是主要使用平台；Linux 由 CI 驗證匯入、核心邏輯、Release 建置
-與測試。原始碼版使用外部 FFmpeg／FFprobe；桌面版隨附 Python、Tcl/Tk、FFmpeg／FFprobe 與字型。
+Windows 與 macOS 是主要使用平台；日常開發與測試改為在本機環境執行，驗證匯入、
+核心邏輯、Tk／TkDND GUI、FFmpeg 整合、Release 建置與 Linux frozen smoke。
+原始碼版使用外部 FFmpeg／FFprobe；桌面版隨附 Python、Tcl/Tk、FFmpeg／FFprobe 與字型。
 桌面版只提供 OS／CPU 對應安裝檔的手動升級；自動更新列入第二階段。
 
 ## 修改原則
@@ -365,25 +366,44 @@ tests/
 
 ## 完成前驗證
 
-所有程式修改至少執行：
+所有開發與程式修改一律優先在本機環境執行完整驗證（不再依賴遠端 CI 作為日常測試
+流程；跨平台原生安裝檔與 Release 發布仍依對應契約辦理）。
+
+所有程式修改至少執行（無頭 Linux 環境使用 `xvfb-run -a`；已有原生桌面顯示或
+Windows／macOS 環境時可省略 `xvfb-run -a`）：
 
 ```bash
 python -m compileall -q auto_reframe_core tests scripts
-python -m scripts.check_runtime --require-gui
-python -m unittest discover -s tests
+python -m auto_reframe_core --help
+xvfb-run -a python -m scripts.check_runtime --require-gui --require-ffmpeg
+xvfb-run -a python -m unittest discover -s tests
 git diff --check
 ```
 
-注意：
+本機測試環境需求與注意事項：
 
-- Linux CI 會先安裝 `python3-tk`；本機 Python 若缺 Tkinter，非 GUI 核心測試仍可正常執行（不發生 `ImportError`／`SystemExit`，僅需要真實 Tk display 的測試略過），而 `python -m scripts.check_runtime --require-gui` 會明確失敗。
-- 有 FFmpeg／FFprobe 時，`tests/test_video_info.py` 的整合測試會實際執行；
-  缺少時只跳過該整合部分。
-- 修改 Release／updater／version 時另執行：
+- 本機測試環境須具備 Python 3.12（含 Tcl/Tk 8.x 的 `tkinter`）、`requirements.txt`
+  （`tkinterdnd2`）、含 `drawtext`／`libx264`／`libx265` 的 `ffmpeg`／`ffprobe`，
+  以及無頭 Linux 環境用的 `xvfb-run`（`Xvfb` 與 `xauth`）。
+- 若本機將測試工具鏈與 wrapper 安裝於使用者目錄（如 `$HOME/.local/bin`），在非互動
+  shell 執行前應先將 `$HOME/.local/bin` 置於 `PATH` 前端，確保使用具備完整依賴的
+  `python`、`ffmpeg`、`ffprobe` 與 `xvfb-run`。
+- 完整本機測試須實際執行所有 Tk／TkDND GUI 與 FFmpeg 媒體整合測試，不得以缺
+  `tkinter`、缺 `DISPLAY` 或缺 `ffmpeg` 略過整合測試作為常態；僅其他作業系統專屬
+  項目（如非目前平台的檔案系統限制）可依條件略過。
+- 若本機尚未齊備上述測試依賴，應先補足本機環境後再執行完整測試。
+- 修改 Release／updater／version 時另在本機執行：
 
 ```bash
 python scripts/build_release.py
 python -m scripts.verify_release
+```
+
+- 修改打包設定（`packaging/`）、資源載入、GUI／TkDND 或啟動流程時，另需具備
+  `packaging/requirements-build.txt` 並在本機執行（驗證後清理產生的 `build/`）：
+
+```bash
+xvfb-run -a python -m scripts.verify_frozen_local
 ```
 
 - 修改真實 FFmpeg 版面或 graph 時，在取得使用者允許且有非敏感測試影片後執行：
@@ -397,7 +417,8 @@ python tests/input_smoke.py path/to/video.mp4 --seconds 2
 - `git status` 只包含本次任務預期檔案；
 - 沒有 staged 使用者變更；
 - 沒有新增 runtime data、個人識別或秘密；
-- 若無法執行某項測試，清楚說明原因與尚未驗證的風險。
+- 若有跨平台原生（Windows／macOS 實機硬體、DPI、安裝檔）或本機無法執行的項目，
+  清楚說明原因與尚未驗證的風險。
 
 
 ## 桌面安裝成品契約
@@ -412,7 +433,7 @@ python tests/input_smoke.py path/to/video.mp4 --seconds 2
   保留版本、commit、checksum、資源與轉碼驗證。macOS arm64 工具鏈必要的 ad-hoc 結構標記不使用憑證。
 - macOS 13.0 是目前建置上限候選值，必須核對所有 Mach-O load commands 並在實機驗收後才宣稱最低支援版本。
 - Windows 11 優先，Windows 10 22H2 必須實機驗證；Windows ARM64 不列入首版原生支援。
-- 沒有 reviewed vendor 或測試硬體時必須如實列出未完成驗收，不能用 CI smoke 取代硬體／安裝體驗。
+- 沒有 reviewed vendor 或測試硬體時必須如實列出未完成驗收，不能用本機 Linux 或 CI smoke 取代硬體／安裝體驗。
 
 ## 安裝範圍與拖曳驗收
 
